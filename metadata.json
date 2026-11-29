@@ -1,0 +1,6 @@
+{
+  "name": "Tong-er Dokan (টং-এর দোকান)",
+  "description": "A Bangladeshi roadside tea stall 2D pixel-art time-management web game for PC and mobile.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

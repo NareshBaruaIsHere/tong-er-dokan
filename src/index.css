@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-pixel-title: "Press Start 2P", "Silkscreen", monospace;
+    --font-pixel-ui: "Silkscreen", "IBM Plex Mono", monospace;
+    --font-mono-num: "IBM Plex Mono", monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  html,
+  body,
+  #root {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    background-color: #0b0e14;
+    color: #fef3c7;
+    font-family: var(--font-pixel-ui);
+    image-rendering: pixelated;
+    touch-action: manipulation;
+  }
+}
+
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.font-pixel-title {
+  font-family: var(--font-pixel-title);
+}
+
+.font-pixel-ui {
+  font-family: var(--font-pixel-ui);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono-num);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tactile pixel button press border effect */
+.pixel-btn {
+  touch-action: manipulation;
+  user-select: none;
+  image-rendering: pixelated;
+  box-shadow:
+    inset -2px -3px 0px rgba(0, 0, 0, 0.45),
+    inset 2px 2px 0px rgba(255, 255, 255, 0.2),
+    0 3px 0 #090b10;
+  transition: transform 60ms steps(2), box-shadow 60ms steps(2);
+}
+
+.pixel-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow:
+    inset -1px -1px 0px rgba(0, 0, 0, 0.5),
+    inset 1px 1px 0px rgba(255, 255, 255, 0.15),
+    0 1px 0 #090b10;
+}
+
+.pixel-panel {
+  box-shadow:
+    inset -2px -2px 0px rgba(0, 0, 0, 0.55),
+    inset 2px 2px 0px rgba(255, 255, 255, 0.12),
+    0 4px 0 rgba(0, 0, 0, 0.6);
+}
+
+@keyframes tray-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px) rotate(-1deg); }
+  40% { transform: translateX(6px) rotate(1deg); }
+  60% { transform: translateX(-5px); }
+  80% { transform: translateX(5px); }
+}
+
+.animate-tray-shake {
+  animation: tray-shake 260ms steps(4);
+}
