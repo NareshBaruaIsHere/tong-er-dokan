@@ -86,3 +86,24 @@
 .animate-tray-shake {
   animation: tray-shake 260ms steps(4);
 }
+
+@keyframes retro-ticker {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-retro-ticker {
+  display: inline-flex;
+  white-space: nowrap;
+  will-change: transform;
+  animation: retro-ticker 34s linear infinite;
+}
+
+.animate-retro-ticker:hover {
+  animation-play-state: paused;
+}
+

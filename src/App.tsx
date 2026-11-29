@@ -11,6 +11,7 @@ import {
   ServingTrayState,
   SnackId,
   UpgradeId,
+  buildTongGossipTickerItems,
   calculateOrderReward,
   createEmptyTray,
   createIdleKettle,
@@ -24,8 +25,10 @@ import {
 import {
   CustomerDepartReaction,
   FloatingText,
+  SeasonThemeName,
   SparkleParticle,
   renderStallCanvas,
+  seasonalThemeManager,
 } from './game/pixelRenderer';
 import { soundEngine } from './game/audio';
 import { PixelItemIcon, PixelKettleIcon } from './components/PixelIcons';
@@ -158,6 +161,8 @@ export default function App() {
   const [trayShake, setTrayShake] = useState<boolean>(false);
   const [isRainy, setIsRainy] = useState<boolean>(false);
   const [isLoadShedding, setIsLoadShedding] = useState<boolean>(false);
+  const [seasonOverride, setSeasonOverride] =
+    useState<SeasonThemeName | null>(null);
   const [showRecipeModal, setShowRecipeModal] = useState<boolean>(false);
   const [showAchievementsModal, setShowAchievementsModal] =
     useState<boolean>(false);
@@ -192,6 +197,7 @@ export default function App() {
     spawnCooldowns: [number, number, number];
     isRainy: boolean;
     isLoadShedding: boolean;
+    seasonOverride: SeasonThemeName | null;
     eventTimer: number;
     unlockedUpgrades: UpgradeId[];
     unlockedAchievements: AchievementId[];
@@ -222,6 +228,7 @@ export default function App() {
     spawnCooldowns: [0, 3.0, 6.5],
     isRainy: false,
     isLoadShedding: false,
+    seasonOverride: null,
     eventTimer: 18,
     unlockedUpgrades: initialSave.current.unlockedUpgrades,
     unlockedAchievements: initialSave.current.unlockedAchievements,
@@ -230,6 +237,7 @@ export default function App() {
 
   useEffect(() => {
     document.body.dataset.state = gameState;
+    soundEngine.syncGameState(gameState);
     if (gameState === 'playing' && !muted) {
       soundEngine.startBgmLoop(false);
       soundEngine.setRainAmbience(simRef.current.isRainy);
@@ -391,6 +399,7 @@ export default function App() {
         spawnCooldowns: [0, 0, targetDay === 1 ? 5.5 : 3.0],
         isRainy: rainyDay,
         isLoadShedding: false,
+        seasonOverride: null,
         eventTimer: 24,
         unlockedUpgrades,
         selectedSlotHover: null,
@@ -413,6 +422,7 @@ export default function App() {
       setCustomers([...simRef.current.customers]);
       setIsRainy(rainyDay);
       setIsLoadShedding(false);
+      setSeasonOverride(null);
       setShowRecipeModal(false);
       setShowAchievementsModal(false);
       setConfirmResetStep(false);
@@ -1050,27 +1060,26 @@ export default function App() {
           setCustomers([...sim.customers]);
         }
 
-        // 4. Dynamic Day 2+ Environmental Events (Monsoon Rain & Load-Shedding)
-        if (sim.day >= 2) {
-          sim.eventTimer -= dt;
-          if (sim.eventTimer <= 0) {
-            sim.eventTimer = 22;
-            if (!sim.isLoadShedding && Math.random() < 0.48) {
-              sim.isLoadShedding = true;
-              setIsLoadShedding(true);
-              addFloatingText(
-                225,
-                110,
-                sim.unlockedUpgrades.includes('ips_light')
-                  ? 'IPS LED ACTIVE!'
-                  : 'LOAD-SHEDDING!',
-                '#fde047'
-              );
-            } else if (sim.isLoadShedding) {
-              sim.isLoadShedding = false;
-              setIsLoadShedding(false);
-              addFloatingText(225, 110, 'POWER RESTORED!', '#4ade80');
-            }
+        // 4. Dynamic Environmental Events (Monsoon Rain & Load-Shedding)
+        sim.eventTimer -= dt;
+        if (sim.eventTimer <= 0) {
+          sim.eventTimer = 22;
+          if (!sim.isLoadShedding && Math.random() < 0.5) {
+            sim.isLoadShedding = true;
+            setIsLoadShedding(true);
+            addFloatingText(
+              225,
+              110,
+              sim.unlockedUpgrades.includes('ips_light')
+                ? 'IPS LED ACTIVE!'
+                : 'LOAD-SHEDDING!',
+              '#fde047',
+              'লোডশেডিং — হারিকেনের আলো'
+            );
+          } else if (sim.isLoadShedding) {
+            sim.isLoadShedding = false;
+            setIsLoadShedding(false);
+            addFloatingText(225, 110, 'POWER RESTORED!', '#4ade80', 'কারেন্ট এসেছে!');
           }
         }
       }
@@ -1119,6 +1128,7 @@ export default function App() {
             isLoadShedding: sim.isLoadShedding,
             hasIpsLight: sim.unlockedUpgrades.includes('ips_light'),
             selectedSlotHover: sim.selectedSlotHover,
+            seasonOverride: sim.seasonOverride,
           });
         }
       }
@@ -1146,15 +1156,15 @@ export default function App() {
     const x = (e.clientX - rect.left) * scaleX;
     const y = (e.clientY - rect.top) * scaleY;
 
-    if (x >= 365 && x <= 445 && y >= 220 && y <= 325) {
+    if (x >= 360 && x <= 430 && y >= 220 && y <= 325) {
       handleKettleTap(1);
       return;
     }
 
     if (
       unlockedUpgrades.includes('second_burner') &&
-      x >= 265 &&
-      x < 335 &&
+      x >= 250 &&
+      x < 312 &&
       y >= 220 &&
       y <= 325
     ) {
@@ -1194,6 +1204,46 @@ export default function App() {
       muted,
     });
     soundEngine.playServeSuccess();
+  };
+
+  const toggleLoadShedding = () => {
+    const next = !simRef.current.isLoadShedding;
+    simRef.current.isLoadShedding = next;
+    simRef.current.eventTimer = 24;
+    setIsLoadShedding(next);
+    soundEngine.playTap(next ? 0.85 : 1.15);
+    addFloatingText(
+      225,
+      110,
+      next
+        ? simRef.current.unlockedUpgrades.includes('ips_light')
+          ? 'IPS LED ACTIVE!'
+          : 'LOAD-SHEDDING!'
+        : 'POWER RESTORED!',
+      next ? '#fde047' : '#4ade80',
+      next ? 'হারিকেন ও মোমবাতির আলো' : 'কারেন্ট এসেছে!'
+    );
+  };
+
+  const toggleSeasonTheme = () => {
+    const currentSeason = seasonalThemeManager.getSeason(
+      simRef.current.day,
+      simRef.current.seasonOverride
+    );
+    const nextSeason: SeasonThemeName =
+      currentSeason === 'Winter' ? 'Summer' : 'Winter';
+    simRef.current.seasonOverride = nextSeason;
+    setSeasonOverride(nextSeason);
+    soundEngine.playTap(nextSeason === 'Summer' ? 1.2 : 0.92);
+    addFloatingText(
+      225,
+      110,
+      nextSeason === 'Summer' ? '☀ SUMMER THEME!' : '❄ WINTER THEME!',
+      nextSeason === 'Summer' ? '#fde047' : '#7dd3fc',
+      nextSeason === 'Summer'
+        ? 'গ্রীষ্মকাল — ঠান্ডা আইস চা'
+        : 'শীতকাল — মাফলার ও গরম চা'
+    );
   };
 
   const toggleMute = () => {
@@ -1274,6 +1324,29 @@ export default function App() {
     readyItemsOnTray.length > 0 &&
     customers.some((c) => c !== null && evaluateServeAttempt(tray, c).success);
 
+  // Context-aware local tea stall gossip & news items for the retro HUD bottom ticker
+  const isKettleOverboiling =
+    (kettle1.status === 'ready' && kettle1.overboilProgress >= 0.65) ||
+    (hasSecondBurner &&
+      kettle2.status === 'ready' &&
+      kettle2.overboilProgress >= 0.65);
+  const activeArchetypes = customers
+    .filter((c): c is CustomerSlot => c !== null)
+    .map((c) => c.archetype);
+
+  const gossipHeadlines = buildTongGossipTickerItems({
+    day,
+    isRainy,
+    isLoadShedding,
+    hasIpsLight: unlockedUpgrades.includes('ips_light'),
+    comboCount,
+    isKettleOverboiling,
+    activeArchetypes,
+    customersServed,
+  });
+
+  const activeSeasonTheme = seasonalThemeManager.getTheme(day, seasonOverride);
+
   return (
     <div className="relative w-full h-[100dvh] bg-[#070a10] flex items-center justify-center overflow-hidden select-none">
       {/* Desktop Ambient Night Street Side Framing */}
@@ -1284,7 +1357,7 @@ export default function App() {
         <span className="font-pixel-title text-xs text-amber-400/80">
           টং-এর দোকান
         </span>
-        <span className="text-[11px]">Dhaka Roadside Tea Stall Simulator</span>
+        <span className="text-[11px]">Roadside Tea Stall Simulator</span>
       </div>
 
       {/* 9:16 Vertical Game Stage Container */}
@@ -1294,14 +1367,17 @@ export default function App() {
       >
         {/* 1. COMPACT TOP HUD BAR (~8% Height: Day, Taka, Served Count, Streak, Timer, Badges/Help/Mute/Pause) */}
         <div className="shrink-0 h-[52px] bg-[#1a0f08] border-b-2 border-[#5c3419] px-2.5 flex items-center justify-between gap-1.5 z-20">
-          {/* Left: Day, Taka, Served & Streak */}
+          {/* Left: Day, Season Toggle, Load-Shedding Toggle, Taka & Served */}
           <div className="flex items-center gap-1.5">
-            <div className="bg-[#341c0e] border border-amber-600/80 px-2 py-1 flex items-center gap-1">
+            <div
+              className="bg-[#341c0e] border border-amber-600/80 px-2 py-1 flex items-center gap-1"
+              title={`Current Shift: Day ${day} (${activeSeasonTheme.season} Cycle Day ${activeSeasonTheme.dayInCycle}/7)`}
+            >
               <span
-                className="font-mono-num text-xs font-bold text-amber-200"
+                className="font-mono-num text-[11px] font-bold text-amber-200 whitespace-nowrap"
                 data-testid="hud-day"
               >
-                D{day}
+                DAY {day}
               </span>
               {isRainy && (
                 <span
@@ -1311,15 +1387,49 @@ export default function App() {
                   🌧
                 </span>
               )}
-              {isLoadShedding && (
-                <span
-                  className="text-[10px] text-amber-300 font-bold"
-                  title="Load-Shedding"
-                >
-                  ⚡
-                </span>
-              )}
             </div>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-season-toggle"
+              aria-label={`Season Theme: ${activeSeasonTheme.season} (Click to toggle Winter/Summer)`}
+              onClick={(e) => {
+                toggleSeasonTheme();
+                e.currentTarget.blur();
+              }}
+              className={`pixel-btn px-2 py-1 border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                activeSeasonTheme.season === 'Summer'
+                  ? 'bg-amber-500/25 border-amber-400 text-amber-300'
+                  : 'bg-sky-950/80 hover:bg-sky-900 border-sky-400/80 text-sky-200'
+              }`}
+              title={`Active Season: ${activeSeasonTheme.season} (${activeSeasonTheme.bengaliName} · 7-Day Cycle) — Click to Toggle Winter/Summer`}
+            >
+              <span>{activeSeasonTheme.season === 'Summer' ? '☀' : '❄'}</span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-loadshedding-toggle"
+              aria-label="Toggle Load-Shedding Hurricane Lantern View"
+              onClick={(e) => {
+                toggleLoadShedding();
+                e.currentTarget.blur();
+              }}
+              className={`pixel-btn px-2 py-1 border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                isLoadShedding
+                  ? 'bg-amber-500/25 border-amber-400 text-amber-300'
+                  : 'bg-[#26170c] hover:bg-[#382212] border-amber-700/70 text-amber-200/70'
+              }`}
+              title={
+                isLoadShedding
+                  ? 'Load-Shedding Active (Hurricane Lantern On) — Click to Restore Power'
+                  : 'Click to Toggle Load-Shedding (Hurricane Lantern View)'
+              }
+            >
+              <span>⚡</span>
+            </button>
 
             <div className="bg-[#111c2d] border border-emerald-600/80 px-2 py-1 flex items-center gap-1.5">
               <span
@@ -1339,15 +1449,6 @@ export default function App() {
                 ✓{customersServed}
               </span>
             </div>
-
-            {comboCount >= 2 && (
-              <div
-                className="bg-amber-500 text-slate-950 px-1.5 py-0.5 text-[10px] font-bold font-mono-num border border-amber-200"
-                data-testid="hud-streak"
-              >
-                {comboCount >= 3 ? `${comboCount}x FIRE!` : '2x STREAK!'}
-              </div>
-            )}
           </div>
 
           {/* Center: 90s Shift Countdown Timer */}
@@ -1428,8 +1529,40 @@ export default function App() {
           </div>
         </div>
 
-        {/* 2. MIDDLE CANVAS (~54% Height): Rich Pixel-Art Bangladeshi Tea Stall + Compact Customer Serve Tags */}
-        <div className="relative w-full h-[54%] shrink-0 bg-[#070b14] border-b-2 border-[#78350f] overflow-hidden flex flex-col">
+        {/* 1B. RETRO SCROLLING GOSSIP & NEWS TICKER AT THE BOTTOM OF THE HUD */}
+        <div
+          className="shrink-0 h-[22px] bg-[#120a05] border-b-2 border-[#5c3419] flex items-center overflow-hidden z-20"
+          data-testid="hud-news-ticker"
+        >
+          <div className="shrink-0 h-full bg-amber-600 text-slate-950 px-1.5 flex items-center gap-1 border-r-2 border-[#5c3419] z-10">
+            <span className="inline-block w-1.5 h-1.5 bg-red-600 animate-pulse" />
+            <span className="font-mono-num text-[9px] font-bold tracking-tight uppercase">
+              টং আড্ডা
+            </span>
+          </div>
+          <div className="relative flex-1 overflow-hidden h-full flex items-center">
+            <div className="animate-retro-ticker items-center text-[10px] text-amber-200/90">
+              {[...gossipHeadlines, ...gossipHeadlines].map((item, idx) => (
+                <span key={idx} className="inline-flex items-center px-3">
+                  <span>{item}</span>
+                  <span className="ml-4 text-amber-500 font-bold">★</span>
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* 2. MIDDLE CANVAS (~52% Height): Rich Pixel-Art Bangladeshi Tea Stall + Compact Customer Serve Tags */}
+        <div className="relative w-full h-[52%] shrink-0 bg-[#070b14] border-b-2 border-[#78350f] overflow-hidden flex flex-col">
+          {comboCount >= 2 && (
+            <div
+              className="absolute top-1.5 left-2 z-10 pointer-events-none bg-amber-500 text-slate-950 px-2 py-0.5 text-[10px] font-bold font-mono-num border-2 border-amber-200 shadow-md"
+              data-testid="hud-streak"
+            >
+              {comboCount >= 3 ? `🔥 ${comboCount}x FIRE!` : '⚡ 2x STREAK!'}
+            </div>
+          )}
+
           <canvas
             ref={canvasRef}
             width={450}

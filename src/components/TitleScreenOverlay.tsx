@@ -29,7 +29,7 @@ export const TitleScreenOverlay: React.FC<TitleScreenOverlayProps> = ({
       {/* Top Wooden Signboard Emblem */}
       <div className="mt-1 pixel-panel bg-[#2a170c] border-2 border-amber-500/80 p-3 text-center relative">
         <div className="flex items-center justify-center gap-2 text-[10px] tracking-widest text-teal-300 uppercase mb-1">
-          <span>DHAKA NIGHT STREET</span>
+          <span>ROADSIDE TEA STALL</span>
           <span aria-hidden="true">·</span>
           <span>টং-এর দোকান</span>
         </div>
@@ -65,7 +65,7 @@ export const TitleScreenOverlay: React.FC<TitleScreenOverlayProps> = ({
         </div>
 
         <p className="text-xs text-amber-200/90 mt-1">
-          Brew fresh cha, serve snacks &amp; enjoy the Dhaka night adda!
+          Brew fresh cha, serve snacks &amp; enjoy the night adda!
         </p>
 
         {/* Saved Progress Bar: Best Day, Best Score, Total Wallet (৳), and Unlocked Badges (X/5) */}

@@ -762,6 +762,91 @@ export function formatShareScoreCard(stats: {
     `☕ টং-এর দোকান (Tong-er Dokan) — Day ${stats.day} Hisab!`,
     `💰 Today's Earning: ৳${stats.dayTakaEarned} (Best: ৳${stats.highScore})`,
     `🧑‍🤝‍🧑 Customers Served: ${stats.customersServed} | 🔥 Best Streak: ${stats.bestStreak}x`,
-    `Can you run the busiest tea stall in Dhaka? Play here: ${link}`,
+    `Can you run the busiest roadside tea stall? Play here: ${link}`,
   ].join('\n');
 }
+
+/**
+ * Generates funny, context-aware local tea stall gossip & news items for the retro HUD scrolling ticker.
+ */
+export function buildTongGossipTickerItems(context: {
+  day: number;
+  isRainy: boolean;
+  isLoadShedding: boolean;
+  hasIpsLight: boolean;
+  comboCount: number;
+  isKettleOverboiling: boolean;
+  activeArchetypes: CustomerArchetypeId[];
+  customersServed: number;
+}): string[] {
+  const headlines: string[] = [];
+
+  if (context.isKettleOverboiling) {
+    headlines.push(
+      '🫖 কেটলি সতর্কবার্তা: চা টগবগ করে ফুটছে! পুড়ে যাওয়ার আগেই তাড়াতাড়ি কাপে ঢালুন! (Kettle is about to overboil!)'
+    );
+  }
+
+  if (context.isLoadShedding) {
+    if (context.hasIpsLight) {
+      headlines.push(
+        '⚡ লোডশেডিং স্পেশাল: পুরো মহল্লায় কারেন্ট নেই, কিন্তু মামার টং-এ IPS আর হারিকেন দুই-ই জ্বলছে—দোকানে উপচে পড়া ভিড়!'
+      );
+    } else {
+      headlines.push(
+        '🕯 লোডশেডিং গুজব: কারেন্ট চলে গেছে! রিকশা মামার দাবি—হারিকেন ও মোমবাতির আলোয় দুধ চায়ের স্বাদ দ্বিগুণ হয়ে যায়!'
+      );
+    }
+  }
+
+  if (context.isRainy) {
+    headlines.push(
+      '🌧 বৃষ্টির খবর: বাইরে ঝুম বৃষ্টি! গরম চা আর মচমচে সিঙ্গারার সাথে খুশি কাস্টমাররা +৳2 এক্সট্রা বকশিশ দিচ্ছে!'
+    );
+  }
+
+  if (context.comboCount >= 3) {
+    headlines.push(
+      `🔥 ব্রেকিং রেকর্ড: মামার হাতের জাদুতে টানা ${context.comboCount}x ফায়ার স্ট্রিক! আশেপাশের ৩ গলির মানুষ আপনার চায়ের ভক্ত!`
+    );
+  }
+
+  if (context.activeArchetypes.includes('office_commuter')) {
+    headlines.push(
+      '💼 অফিসের বড় ভাই: "মামা, কড়া করে এক কাপ চা দেন তো! বসের ফাইল জমা দিতে হবে—তাড়াতাড়ি দিলে ডাবল টিপস পাকা!"'
+    );
+  }
+
+  if (context.activeArchetypes.includes('rickshaw_mama')) {
+    headlines.push(
+      '🚲 রিকশা মামার আড্ডা: "সারা শহর খ্যাপ মেরে এসে এই টং-এর এক কাপ কড়া দুধ চা আর বিস্কুট না খেলে পেডেল ঘোরে না!"'
+    );
+  }
+
+  if (context.activeArchetypes.includes('uni_student')) {
+    headlines.push(
+      '🎒 ভার্সিটি গসিপ: "কাল সকালে অ্যাসাইনমেন্ট জমা, আজকে লাল চা আর সিঙ্গারা খেয়ে সারা রাত গ্রুপ স্টাডি চলবে!"'
+    );
+  }
+
+  if (context.day >= 3) {
+    headlines.push(
+      '🥛 মহল্লা রিভিউ: মামার স্পেশাল ঘন মালাই চায়ের সুনাম এখন পুরো শহরে—কাপ শেষ হওয়ার আগেই অর্ডার আসছে!'
+    );
+  }
+
+  if (context.customersServed >= 5) {
+    headlines.push(
+      `☕ টং হিসাব: আজ ইতিমধ্যে ${context.customersServed} জন কাস্টমার খুশি মনে চা খেয়ে গেছেন—ক্যাশবাক্স ভরে উঠছে!`
+    );
+  }
+
+  // Always include colorful everyday tong-stall gossip
+  headlines.push(
+    '📰 মহল্লার খবর: পাশের গলির মুরব্বি আজকেও বাকিতে চা খেতে চেয়েছিলেন—মামা হাসিমুখে "নগদ ছাড়া বাকি নাই" বোর্ড দেখিয়ে দিয়েছেন!',
+    '🏏 টং টিভি তর্ক: বেঞ্চে বসে দুই কাস্টমারের তুমুল ক্রিকেট আড্ডা চলছে—চায়ের কাপে উঠছে আসল ঝড়!'
+  );
+
+  return headlines;
+}
+

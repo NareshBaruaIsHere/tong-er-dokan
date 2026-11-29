@@ -1,25 +1,102 @@
 /**
- * Synthesized Web Audio API sound engine for Tong-er Dokan (টং-এর দোকান).
+ * Web Audio API sound engine for Tong-er Dokan (টং-এর দোকান).
  * Includes:
- * 1. A warm, soothing Lo-Fi Rhodes & Plucked Acoustic Night BGM (Fmaj7 -> Em7 -> Dm7 -> Cmaj7).
- * 2. A LayeredAmbientSoundManager that plays randomized, low-volume background tracks
- *    (distant city traffic, chirping night crickets, and faint customer chatter/teacup clinks)
- *    when in the 'playing' state.
+ * 1. A distinct, warm Lo-Fi Rhodes & Plucked Acoustic Night BGM on its own dedicated `bgmMasterGain` bus.
+ * 2. A randomized ambient sound layer (`LayeredAmbientSoundManager`) that manages low-volume,
+ *    continuously loopable ambient tracks ('distant-traffic.mp3', 'crickets-night.mp3', 'stall-murmur.mp3')
+ *    on a separate `ambientMasterGain` bus, dynamically crossfading and mixing them in when in the
+ *    'playing' state while keeping the main background music distinct.
  * 3. Crisp procedural gameplay SFX (kettle ready chime, tea pour, coin clink, monsoon rain).
  */
 
+export type AmbientTrackFile =
+  | 'distant-traffic.mp3'
+  | 'crickets-night.mp3'
+  | 'stall-murmur.mp3';
+
+export interface AmbientTrackConfig {
+  file: AmbientTrackFile;
+  label: string;
+  minVolume: number;
+  maxVolume: number;
+  panRange: [number, number];
+}
+
+export const AMBIENT_TRACK_CONFIGS: readonly AmbientTrackConfig[] = [
+  {
+    file: 'distant-traffic.mp3',
+    label: 'Distant Night Traffic & Rickshaw Breeze',
+    minVolume: 0.008,
+    maxVolume: 0.036,
+    panRange: [-0.35, 0.35],
+  },
+  {
+    file: 'crickets-night.mp3',
+    label: 'Warm Roadside Night Crickets',
+    minVolume: 0.006,
+    maxVolume: 0.028,
+    panRange: [-0.45, 0.45],
+  },
+  {
+    file: 'stall-murmur.mp3',
+    label: 'Faint Tea Stall Adda Murmur & Ceramic Clinks',
+    minVolume: 0.005,
+    maxVolume: 0.032,
+    panRange: [-0.25, 0.25],
+  },
+] as const;
+
+interface ActiveLoopingTrack {
+  config: AmbientTrackConfig;
+  source: AudioBufferSourceNode;
+  gainNode: GainNode;
+  pannerNode: StereoPannerNode | null;
+  currentTargetVolume: number;
+}
+
 export class LayeredAmbientSoundManager {
   private running: boolean = false;
-  private cricketTimer: number | null = null;
-  private trafficTimer: number | null = null;
-  private chatterTimer: number | null = null;
+  private isPlayingState: boolean = false;
+  private mixTimer: number | null = null;
+  private detailTimer: number | null = null;
   private activeCustomerCount: number = 2;
   private pinkNoiseBuffer: AudioBuffer | null = null;
+  private trackBuffers: Map<AmbientTrackFile, AudioBuffer> = new Map();
+  private activeLoops: Map<AmbientTrackFile, ActiveLoopingTrack> = new Map();
+  private ambientMasterGain: GainNode | null = null;
 
   constructor(private getAudioContext: () => AudioContext | null) {}
 
   public setCustomerCount(count: number) {
     this.activeCustomerCount = Math.max(0, Math.min(3, count));
+  }
+
+  /**
+   * Updates whether the game is currently in the 'playing' state.
+   * Dynamically mixes in the loopable ambient tracks when 'playing',
+   * and attenuates them when paused, on the title screen, or at end-of-day summary.
+   */
+  public setPlayingState(isPlaying: boolean) {
+    this.isPlayingState = isPlaying;
+    const ctx = this.getAudioContext();
+    if (!ctx) return;
+
+    if (isPlaying) {
+      if (!this.running) {
+        this.start();
+      } else {
+        this.ensureLoopingTracks(ctx);
+        this.randomizeAmbientMix(ctx);
+      }
+      if (this.ambientMasterGain) {
+        this.ambientMasterGain.gain.cancelScheduledValues(ctx.currentTime);
+        this.ambientMasterGain.gain.setTargetAtTime(0.85, ctx.currentTime, 0.6);
+      }
+    } else if (this.ambientMasterGain) {
+      // Fade ambient layer down gently when outside 'playing' state so UI modals remain calm
+      this.ambientMasterGain.gain.cancelScheduledValues(ctx.currentTime);
+      this.ambientMasterGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.35);
+    }
   }
 
   /**
@@ -32,7 +109,7 @@ export class LayeredAmbientSoundManager {
     ) {
       return this.pinkNoiseBuffer;
     }
-    const bufferSize = ctx.sampleRate * 3;
+    const bufferSize = ctx.sampleRate * 4;
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const output = buffer.getChannelData(0);
     let b0 = 0,
@@ -57,127 +134,273 @@ export class LayeredAmbientSoundManager {
     return buffer;
   }
 
+  /**
+   * Builds a seamless, loopable AudioBuffer for each ambient track ('distant-traffic.mp3',
+   * 'crickets-night.mp3', 'stall-murmur.mp3') with smooth loop boundaries so it plays
+   * reliably offline/online with zero clicks or network failures.
+   */
+  private getOrCreateLoopBuffer(
+    ctx: AudioContext,
+    file: AmbientTrackFile
+  ): AudioBuffer {
+    const cached = this.trackBuffers.get(file);
+    if (cached && cached.sampleRate === ctx.sampleRate) {
+      return cached;
+    }
+
+    const durationSec = 6;
+    const sampleRate = ctx.sampleRate;
+    const length = sampleRate * durationSec;
+    const buffer = ctx.createBuffer(1, length, sampleRate);
+    const data = buffer.getChannelData(0);
+
+    if (file === 'distant-traffic.mp3') {
+      // Low-passed warm city rumble with smooth wave-like passing vehicle envelopes
+      let lp1 = 0;
+      let lp2 = 0;
+      for (let i = 0; i < length; i++) {
+        const t = i / sampleRate;
+        const white = Math.random() * 2 - 1;
+        lp1 = 0.985 * lp1 + 0.015 * white;
+        lp2 = 0.985 * lp2 + 0.015 * lp1;
+        // Seamless cyclic swell over 6 seconds
+        const swell =
+          0.55 +
+          0.3 * Math.sin((2 * Math.PI * t) / durationSec) +
+          0.15 * Math.cos((4 * Math.PI * t) / durationSec);
+        // Subtle distant engine hum harmonic (110Hz + 165Hz)
+        const hum =
+          Math.sin(2 * Math.PI * 110 * t) * 0.04 +
+          Math.sin(2 * Math.PI * 165 * t) * 0.025;
+        data[i] = (lp2 * 1.4 + hum) * swell * 0.35;
+      }
+    } else if (file === 'crickets-night.mp3') {
+      // Seamless 6-second night cricket chorus loop with soft rhythmic pulses
+      for (let i = 0; i < length; i++) {
+        const t = i / sampleRate;
+        // Two gentle distant crickets at slightly offset pulse rates
+        const pulseA = Math.max(0, Math.sin(2 * Math.PI * 3.5 * t));
+        const subPulseA = Math.max(0, Math.sin(2 * Math.PI * 22 * t));
+        const envA = Math.pow(pulseA, 4) * Math.pow(subPulseA, 2);
+
+        const pulseB = Math.max(0, Math.sin(2 * Math.PI * 2.5 * (t + 0.4)));
+        const subPulseB = Math.max(0, Math.sin(2 * Math.PI * 19 * t));
+        const envB = Math.pow(pulseB, 5) * Math.pow(subPulseB, 2);
+
+        const carrierA = Math.sin(2 * Math.PI * 3820 * t);
+        const carrierB = Math.sin(2 * Math.PI * 4010 * t);
+
+        data[i] = (carrierA * envA * 0.55 + carrierB * envB * 0.45) * 0.22;
+      }
+    } else {
+      // 'stall-murmur.mp3': Warm, low-passed night breeze & distant tea-stall adda murmur
+      let b0 = 0;
+      let b1 = 0;
+      for (let i = 0; i < length; i++) {
+        const t = i / sampleRate;
+        const white = Math.random() * 2 - 1;
+        b0 = 0.96 * b0 + 0.04 * white;
+        b1 = 0.96 * b1 + 0.04 * b0;
+        const syllableMod =
+          0.5 +
+          0.28 * Math.sin(2 * Math.PI * 1.5 * t) +
+          0.22 * Math.sin(2 * Math.PI * 2.5 * t + 1.1);
+        const formant = Math.sin(2 * Math.PI * 290 * t) * 0.08;
+        data[i] = (b1 * 0.8 + formant) * syllableMod * 0.28;
+      }
+    }
+
+    this.trackBuffers.set(file, buffer);
+    return buffer;
+  }
+
+  private ensureLoopingTracks(ctx: AudioContext) {
+    if (!this.ambientMasterGain) {
+      this.ambientMasterGain = ctx.createGain();
+      this.ambientMasterGain.gain.setValueAtTime(
+        this.isPlayingState ? 0.85 : 0.0001,
+        ctx.currentTime
+      );
+      this.ambientMasterGain.connect(ctx.destination);
+    }
+
+    for (const config of AMBIENT_TRACK_CONFIGS) {
+      if (this.activeLoops.has(config.file)) continue;
+
+      try {
+        const buffer = this.getOrCreateLoopBuffer(ctx, config.file);
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.loop = true;
+
+        // Soft lowpass filter on each ambient track so it never clashes with the BGM melody
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value =
+          config.file === 'crickets-night.mp3' ? 4200 : 620;
+
+        const gainNode = ctx.createGain();
+        const initialVol = this.isPlayingState ? config.minVolume : 0.0001;
+        gainNode.gain.setValueAtTime(initialVol, ctx.currentTime);
+
+        let pannerNode: StereoPannerNode | null = null;
+        if (typeof ctx.createStereoPanner === 'function') {
+          pannerNode = ctx.createStereoPanner();
+          pannerNode.pan.setValueAtTime(0, ctx.currentTime);
+        }
+
+        source.connect(filter);
+        filter.connect(gainNode);
+        if (pannerNode) {
+          gainNode.connect(pannerNode);
+          pannerNode.connect(this.ambientMasterGain);
+        } else {
+          gainNode.connect(this.ambientMasterGain);
+        }
+
+        // Start at a random offset within the loop so tracks never phase-lock
+        source.start(0, Math.random() * buffer.duration);
+
+        this.activeLoops.set(config.file, {
+          config,
+          source,
+          gainNode,
+          pannerNode,
+          currentTargetVolume: initialVol,
+        });
+      } catch {
+        // Ignore audio context startup errors
+      }
+    }
+  }
+
+  /**
+   * Dynamically crossfades and randomizes which loopable ambient tracks are prominent
+   * while in the 'playing' state, creating an organic, living night street soundscape.
+   */
+  private randomizeAmbientMix(ctx: AudioContext) {
+    if (!this.running || !this.isPlayingState) return;
+    this.ensureLoopingTracks(ctx);
+
+    const now = ctx.currentTime;
+    // Randomly spotlight 1 or 2 ambient layers while keeping the others at a subtle bed level
+    const configs = [...AMBIENT_TRACK_CONFIGS];
+    const featuredIndex = Math.floor(Math.random() * configs.length);
+
+    configs.forEach((cfg, idx) => {
+      const active = this.activeLoops.get(cfg.file);
+      if (!active) return;
+
+      const isFeatured = idx === featuredIndex || Math.random() < 0.45;
+      let targetVol = isFeatured
+        ? cfg.minVolume + Math.random() * (cfg.maxVolume - cfg.minVolume)
+        : cfg.minVolume * (0.45 + Math.random() * 0.4);
+
+      // Scale 'stall-murmur.mp3' by how many customers are currently waiting at the counter
+      if (cfg.file === 'stall-murmur.mp3') {
+        const customerFactor = this.activeCustomerCount / 3;
+        targetVol *= 0.35 + customerFactor * 0.85;
+      }
+
+      active.currentTargetVolume = targetVol;
+      active.gainNode.gain.cancelScheduledValues(now);
+      active.gainNode.gain.setTargetAtTime(targetVol, now, 1.4);
+
+      if (active.pannerNode) {
+        const [minPan, maxPan] = cfg.panRange;
+        const targetPan = minPan + Math.random() * (maxPan - minPan);
+        active.pannerNode.pan.cancelScheduledValues(now);
+        active.pannerNode.pan.setTargetAtTime(targetPan, now, 1.8);
+      }
+    });
+  }
+
   public start() {
     if (this.running) return;
     this.running = true;
-    this.scheduleCricketLayer();
-    this.scheduleTrafficLayer();
-    this.scheduleChatterLayer();
+    this.isPlayingState = true;
+
+    const ctx = this.getAudioContext();
+    if (ctx && ctx.state === 'running') {
+      this.ensureLoopingTracks(ctx);
+      this.randomizeAmbientMix(ctx);
+    }
+
+    this.scheduleMixEvolution();
+    this.scheduleOneShotStreetDetails();
   }
 
   public stop() {
     this.running = false;
-    if (this.cricketTimer !== null) {
-      clearTimeout(this.cricketTimer);
-      this.cricketTimer = null;
+    this.isPlayingState = false;
+    if (this.mixTimer !== null) {
+      clearTimeout(this.mixTimer);
+      this.mixTimer = null;
     }
-    if (this.trafficTimer !== null) {
-      clearTimeout(this.trafficTimer);
-      this.trafficTimer = null;
+    if (this.detailTimer !== null) {
+      clearTimeout(this.detailTimer);
+      this.detailTimer = null;
     }
-    if (this.chatterTimer !== null) {
-      clearTimeout(this.chatterTimer);
-      this.chatterTimer = null;
-    }
-  }
 
-  /**
-   * Layer 1: Gentle night crickets (mellow, warm distance-filtered chirps).
-   */
-  private scheduleCricketLayer() {
-    if (!this.running) return;
-    const delay = 2600 + Math.floor(Math.random() * 3400);
-    this.cricketTimer = window.setTimeout(() => {
-      if (!this.running) return;
-      const ctx = this.getAudioContext();
-      if (ctx && ctx.state === 'running') {
-        this.triggerCricketTrack(ctx);
-      }
-      this.scheduleCricketLayer();
-    }, delay);
-  }
-
-  private triggerCricketTrack(ctx: AudioContext) {
-    const now = ctx.currentTime;
-    const baseFreq = 3780 + Math.random() * 220;
-    const chirps = 2 + Math.floor(Math.random() * 2);
-
-    for (let c = 0; c < chirps; c++) {
-      const groupOffset = c * 0.24;
-      for (let p = 0; p < 3; p++) {
-        const start = now + groupOffset + p * 0.042;
-        const osc = ctx.createOscillator();
-        const filter = ctx.createBiquadFilter();
-        const gain = ctx.createGain();
-
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(baseFreq, start);
-        osc.frequency.linearRampToValueAtTime(baseFreq - 60, start + 0.026);
-
-        filter.type = 'lowpass';
-        filter.frequency.value = 4100;
-
-        gain.gain.setValueAtTime(0.0002, start);
-        gain.gain.linearRampToValueAtTime(0.0065, start + 0.008);
-        gain.gain.exponentialRampToValueAtTime(0.0002, start + 0.028);
-
-        osc.connect(filter);
-        filter.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(start);
-        osc.stop(start + 0.03);
-      }
-    }
-  }
-
-  /**
-   * Layer 2: Distant city traffic breeze & occasional soft rickshaw bell chime.
-   */
-  private scheduleTrafficLayer() {
-    if (!this.running) return;
-    const delay = 3400 + Math.floor(Math.random() * 4000);
-    this.trafficTimer = window.setTimeout(() => {
-      if (!this.running) return;
-      const ctx = this.getAudioContext();
-      if (ctx && ctx.state === 'running') {
-        this.triggerTrafficTrack(ctx);
-      }
-      this.scheduleTrafficLayer();
-    }, delay);
-  }
-
-  private triggerTrafficTrack(ctx: AudioContext) {
-    const now = ctx.currentTime;
-    const roll = Math.random();
-
-    if (roll < 0.55) {
-      // Soft distant city traffic swell (warm low-passed pink noise)
+    this.activeLoops.forEach((loop) => {
       try {
-        const src = ctx.createBufferSource();
-        src.buffer = this.getPinkNoiseBuffer(ctx);
-
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'bandpass';
-        filter.frequency.setValueAtTime(140, now);
-        filter.frequency.linearRampToValueAtTime(240, now + 0.8);
-        filter.frequency.linearRampToValueAtTime(130, now + 1.8);
-        filter.Q.value = 1.1;
-
-        const gain = ctx.createGain();
-        gain.gain.setValueAtTime(0.0005, now);
-        gain.gain.linearRampToValueAtTime(0.022, now + 0.75);
-        gain.gain.exponentialRampToValueAtTime(0.0005, now + 1.85);
-
-        src.connect(filter);
-        filter.connect(gain);
-        gain.connect(ctx.destination);
-        src.start(now);
-        src.stop(now + 1.9);
+        loop.source.stop();
       } catch {
         // ignore
       }
-    } else {
-      // Gentle, musical distant rickshaw bell ("Tung-Tang" chime in fifths)
+      loop.source.disconnect();
+      loop.gainNode.disconnect();
+      if (loop.pannerNode) loop.pannerNode.disconnect();
+    });
+    this.activeLoops.clear();
+
+    if (this.ambientMasterGain) {
+      this.ambientMasterGain.disconnect();
+      this.ambientMasterGain = null;
+    }
+  }
+
+  /**
+   * Periodically evolves the volume balance and stereo panning of the loopable ambient tracks
+   * ('distant-traffic.mp3', 'crickets-night.mp3', 'stall-murmur.mp3') every 3.5–6 seconds.
+   */
+  private scheduleMixEvolution() {
+    if (!this.running) return;
+    const delay = 3500 + Math.floor(Math.random() * 2600);
+    this.mixTimer = window.setTimeout(() => {
+      if (!this.running) return;
+      const ctx = this.getAudioContext();
+      if (ctx && ctx.state === 'running' && this.isPlayingState) {
+        this.randomizeAmbientMix(ctx);
+      }
+      this.scheduleMixEvolution();
+    }, delay);
+  }
+
+  /**
+   * Adds occasional, subtle roadside one-shot accents on top of the loopable ambient beds
+   * (e.g., a distant rickshaw bell chime or delicate teacup-on-saucer clink).
+   */
+  private scheduleOneShotStreetDetails() {
+    if (!this.running) return;
+    const delay = 3800 + Math.floor(Math.random() * 3600);
+    this.detailTimer = window.setTimeout(() => {
+      if (!this.running) return;
+      const ctx = this.getAudioContext();
+      if (ctx && ctx.state === 'running' && this.isPlayingState) {
+        this.triggerSubtleStreetAccent(ctx);
+      }
+      this.scheduleOneShotStreetDetails();
+    }, delay);
+  }
+
+  private triggerSubtleStreetAccent(ctx: AudioContext) {
+    if (!this.ambientMasterGain) return;
+    const now = ctx.currentTime;
+    const roll = Math.random();
+
+    if (roll < 0.5) {
+      // Gentle distant rickshaw bell ("Tung-Tang" fifth chime)
       const bellNotes = [1318.5, 1174.66]; // E6 -> D6
       bellNotes.forEach((freq, idx) => {
         const start = now + idx * 0.16;
@@ -187,38 +410,16 @@ export class LayeredAmbientSoundManager {
         osc.type = 'sine';
         osc.frequency.setValueAtTime(freq, start);
 
-        gain.gain.setValueAtTime(0.0003, start);
-        gain.gain.linearRampToValueAtTime(0.009, start + 0.008);
-        gain.gain.exponentialRampToValueAtTime(0.0003, start + 0.32);
+        gain.gain.setValueAtTime(0.0002, start);
+        gain.gain.linearRampToValueAtTime(0.0075, start + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0002, start + 0.3);
 
         osc.connect(gain);
-        gain.connect(ctx.destination);
+        gain.connect(this.ambientMasterGain!);
         osc.start(start);
-        osc.stop(start + 0.34);
+        osc.stop(start + 0.32);
       });
-    }
-  }
-
-  /**
-   * Layer 3: Faint customer chatter ("adda" murmur) & delicate teacup-on-saucer clink.
-   */
-  private scheduleChatterLayer() {
-    if (!this.running) return;
-    const delay = 2400 + Math.floor(Math.random() * 3200);
-    this.chatterTimer = window.setTimeout(() => {
-      if (!this.running) return;
-      const ctx = this.getAudioContext();
-      if (ctx && ctx.state === 'running' && this.activeCustomerCount > 0) {
-        this.triggerChatterTrack(ctx);
-      }
-      this.scheduleChatterLayer();
-    }, delay);
-  }
-
-  private triggerChatterTrack(ctx: AudioContext) {
-    const now = ctx.currentTime;
-
-    if (Math.random() < 0.45) {
+    } else if (this.activeCustomerCount > 0) {
       // Delicate ceramic teacup clink on glass/saucer at the stall
       const clinkFreqs = [2349.32, 2959.96];
       clinkFreqs.forEach((freq, idx) => {
@@ -228,53 +429,20 @@ export class LayeredAmbientSoundManager {
         osc.type = 'sine';
         osc.frequency.setValueAtTime(freq, start);
 
-        gain.gain.setValueAtTime(0.0003, start);
-        gain.gain.linearRampToValueAtTime(0.0085, start + 0.004);
-        gain.gain.exponentialRampToValueAtTime(0.0003, start + 0.09);
+        gain.gain.setValueAtTime(0.0002, start);
+        gain.gain.linearRampToValueAtTime(0.007, start + 0.004);
+        gain.gain.exponentialRampToValueAtTime(0.0002, start + 0.09);
 
         osc.connect(gain);
-        gain.connect(ctx.destination);
+        gain.connect(this.ambientMasterGain!);
         osc.start(start);
         osc.stop(start + 0.1);
       });
-      return;
     }
+  }
 
-    // Soft, warm cafe/adda murmur using pink noise shaped by vowel formant bandpass filters
-    try {
-      const syllables = 2 + Math.floor(Math.random() * 2);
-      const baseLevel = 0.014 + this.activeCustomerCount * 0.004;
-
-      for (let s = 0; s < syllables; s++) {
-        const start = now + s * 0.19;
-        const dur = 0.16;
-        const src = ctx.createBufferSource();
-        src.buffer = this.getPinkNoiseBuffer(ctx);
-
-        const formant = ctx.createBiquadFilter();
-        formant.type = 'bandpass';
-        formant.frequency.setValueAtTime(340 + ((s * 95) % 210), start);
-        formant.Q.value = 3.5;
-
-        const lowpass = ctx.createBiquadFilter();
-        lowpass.type = 'lowpass';
-        lowpass.frequency.value = 720;
-
-        const gain = ctx.createGain();
-        gain.gain.setValueAtTime(0.0004, start);
-        gain.gain.linearRampToValueAtTime(baseLevel, start + 0.04);
-        gain.gain.exponentialRampToValueAtTime(0.0004, start + dur);
-
-        src.connect(formant);
-        formant.connect(lowpass);
-        lowpass.connect(gain);
-        gain.connect(ctx.destination);
-        src.start(start, Math.random() * 1.2, dur + 0.02);
-        src.stop(start + dur + 0.02);
-      }
-    } catch {
-      // ignore
-    }
+  public getActiveTrackNames(): AmbientTrackFile[] {
+    return Array.from(this.activeLoops.keys());
   }
 }
 
@@ -285,6 +453,7 @@ class SoundEngine {
   private bgmTimer: number | null = null;
   private isBgmPlaying: boolean = false;
   private bgmStep: number = 0;
+  private bgmMasterGain: GainNode | null = null;
   public readonly ambientManager: LayeredAmbientSoundManager;
 
   // Rain ambience nodes
@@ -322,8 +491,26 @@ class SoundEngine {
     return this.ctx;
   }
 
+  private getBgmMasterBus(ctx: AudioContext): GainNode {
+    if (!this.bgmMasterGain) {
+      this.bgmMasterGain = ctx.createGain();
+      this.bgmMasterGain.gain.setValueAtTime(1.0, ctx.currentTime);
+      this.bgmMasterGain.connect(ctx.destination);
+    }
+    return this.bgmMasterGain;
+  }
+
   public setActiveCustomerCount(count: number) {
     this.ambientManager.setCustomerCount(count);
+  }
+
+  /**
+   * Synchronizes the audio engine with the current game state ('title' | 'playing' | 'paused' | 'gameover').
+   * Ensures the randomized loopable ambient tracks ('distant-traffic.mp3', 'crickets-night.mp3', 'stall-murmur.mp3')
+   * dynamically mix in during 'playing' while keeping the main BGM distinct.
+   */
+  public syncGameState(state: 'title' | 'playing' | 'paused' | 'gameover') {
+    this.ambientManager.setPlayingState(state === 'playing');
   }
 
   public setMuted(mute: boolean, fromUserGesture = false) {
@@ -338,7 +525,7 @@ class SoundEngine {
 
   /**
    * Plays a warm, low-pass filtered Lo-Fi Rhodes Electric Piano chord pad + soft sub-bass
-   * and delicate plucked acoustic/kalimba notes at a slow, soothing cafe tempo.
+   * and delicate plucked acoustic/kalimba notes on the dedicated BGM bus.
    */
   private playWarmPadNote(
     audioCtx: AudioContext,
@@ -347,6 +534,7 @@ class SoundEngine {
     duration: number,
     peakGain: number
   ) {
+    const bgmBus = this.getBgmMasterBus(audioCtx);
     const osc = audioCtx.createOscillator();
     const subOsc = audioCtx.createOscillator();
     const filter = audioCtx.createBiquadFilter();
@@ -360,8 +548,8 @@ class SoundEngine {
     subOsc.frequency.setValueAtTime(freq * 1.002, startTime);
 
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(680, startTime);
-    filter.frequency.exponentialRampToValueAtTime(360, startTime + duration);
+    filter.frequency.setValueAtTime(720, startTime);
+    filter.frequency.exponentialRampToValueAtTime(380, startTime + duration);
 
     gain.gain.setValueAtTime(0.0003, startTime);
     gain.gain.linearRampToValueAtTime(peakGain, startTime + 0.14);
@@ -370,7 +558,7 @@ class SoundEngine {
     osc.connect(filter);
     subOsc.connect(filter);
     filter.connect(gain);
-    gain.connect(audioCtx.destination);
+    gain.connect(bgmBus);
 
     osc.start(startTime);
     subOsc.start(startTime);
@@ -383,6 +571,7 @@ class SoundEngine {
     freq: number,
     startTime: number
   ) {
+    const bgmBus = this.getBgmMasterBus(audioCtx);
     const osc = audioCtx.createOscillator();
     const overtone = audioCtx.createOscillator();
     const filter = audioCtx.createBiquadFilter();
@@ -395,23 +584,23 @@ class SoundEngine {
     overtone.frequency.setValueAtTime(freq * 2, startTime);
 
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1450, startTime);
-    filter.frequency.exponentialRampToValueAtTime(520, startTime + 0.85);
+    filter.frequency.setValueAtTime(1550, startTime);
+    filter.frequency.exponentialRampToValueAtTime(560, startTime + 0.85);
 
     // Soft kalimba / acoustic music-box envelope
     gain.gain.setValueAtTime(0.0004, startTime);
-    gain.gain.linearRampToValueAtTime(0.019, startTime + 0.022);
+    gain.gain.linearRampToValueAtTime(0.021, startTime + 0.022);
     gain.gain.exponentialRampToValueAtTime(0.0003, startTime + 0.95);
 
     const overtoneGain = audioCtx.createGain();
-    overtoneGain.gain.setValueAtTime(0.004, startTime);
+    overtoneGain.gain.setValueAtTime(0.0045, startTime);
     overtoneGain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.25);
 
     osc.connect(filter);
     overtone.connect(overtoneGain);
     overtoneGain.connect(filter);
     filter.connect(gain);
-    gain.connect(audioCtx.destination);
+    gain.connect(bgmBus);
 
     osc.start(startTime);
     overtone.start(startTime);
@@ -482,7 +671,7 @@ class SoundEngine {
             freq,
             now + idx * 0.035,
             2.65,
-            idx === 0 ? 0.017 : 0.011
+            idx === 0 ? 0.018 : 0.012
           );
         });
       }
@@ -504,6 +693,10 @@ class SoundEngine {
     if (this.bgmTimer !== null) {
       clearInterval(this.bgmTimer);
       this.bgmTimer = null;
+    }
+    if (this.bgmMasterGain) {
+      this.bgmMasterGain.disconnect();
+      this.bgmMasterGain = null;
     }
   }
 

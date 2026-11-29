@@ -11,7 +11,9 @@ import {
   describeCupContents,
   evaluateNewAchievements,
   formatShareScoreCard,
+  buildTongGossipTickerItems,
 } from './rules';
+import { getSeasonForDay, seasonalThemeManager } from './pixelRenderer';
 
 test('resolveCupRecipe identifies Lal Cha, Dudh Cha, Lebu Cha, and Malai Cha accurately', () => {
   assert.equal(resolveCupRecipe(['tea_base', 'sugar']), 'lal_cha');
@@ -144,3 +146,52 @@ test('evaluateNewAchievements and formatShareScoreCard work accurately', () => {
   assert.ok(card.includes('Customers Served: 9'));
   assert.ok(card.includes('6x'));
 });
+
+test('buildTongGossipTickerItems includes context-aware headlines for load-shedding, rain, and active customers', () => {
+  const items = buildTongGossipTickerItems({
+    day: 5,
+    isRainy: true,
+    isLoadShedding: true,
+    hasIpsLight: false,
+    comboCount: 4,
+    isKettleOverboiling: true,
+    activeArchetypes: ['rickshaw_mama', 'office_commuter'],
+    customersServed: 7,
+  });
+
+  assert.ok(items.some((h) => h.includes('কেটলি সতর্কবার্তা')));
+  assert.ok(items.some((h) => h.includes('লোডশেডিং')));
+  assert.ok(items.some((h) => h.includes('বৃষ্টির খবর')));
+  assert.ok(items.some((h) => h.includes('রিকশা মামার আড্ডা')));
+});
+
+test('SeasonalThemeManager cycles between Winter and Summer every 7 days', () => {
+  for (let d = 1; d <= 7; d++) {
+    assert.equal(getSeasonForDay(d), 'Winter');
+    const winterTheme = seasonalThemeManager.getTheme(d);
+    assert.equal(winterTheme.season, 'Winter');
+    assert.equal(winterTheme.hasLightSteam, true);
+    assert.equal(winterTheme.hasWarmScarves, true);
+    assert.equal(winterTheme.hasIcedDrinks, false);
+    assert.equal(winterTheme.dayInCycle, d);
+  }
+
+  for (let d = 8; d <= 14; d++) {
+    assert.equal(getSeasonForDay(d), 'Summer');
+    const summerTheme = seasonalThemeManager.getTheme(d);
+    assert.equal(summerTheme.season, 'Summer');
+    assert.equal(summerTheme.hasBrightColors, true);
+    assert.equal(summerTheme.hasIcedDrinks, true);
+    assert.equal(summerTheme.hasWarmScarves, false);
+    assert.equal(summerTheme.dayInCycle, d - 7);
+  }
+
+  for (let d = 15; d <= 21; d++) {
+    assert.equal(getSeasonForDay(d), 'Winter');
+  }
+
+  for (let d = 22; d <= 28; d++) {
+    assert.equal(getSeasonForDay(d), 'Summer');
+  }
+});
+
