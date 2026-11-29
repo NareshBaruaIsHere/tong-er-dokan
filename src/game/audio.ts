@@ -26,22 +26,22 @@ export const AMBIENT_TRACK_CONFIGS: readonly AmbientTrackConfig[] = [
   {
     file: 'distant-traffic.mp3',
     label: 'Distant Night Traffic & Rickshaw Breeze',
-    minVolume: 0.008,
-    maxVolume: 0.036,
+    minVolume: 0.026,
+    maxVolume: 0.085,
     panRange: [-0.35, 0.35],
   },
   {
     file: 'crickets-night.mp3',
     label: 'Warm Roadside Night Crickets',
-    minVolume: 0.006,
-    maxVolume: 0.028,
+    minVolume: 0.022,
+    maxVolume: 0.075,
     panRange: [-0.45, 0.45],
   },
   {
     file: 'stall-murmur.mp3',
     label: 'Faint Tea Stall Adda Murmur & Ceramic Clinks',
-    minVolume: 0.005,
-    maxVolume: 0.032,
+    minVolume: 0.02,
+    maxVolume: 0.08,
     panRange: [-0.25, 0.25],
   },
 ] as const;
@@ -65,7 +65,10 @@ export class LayeredAmbientSoundManager {
   private activeLoops: Map<AmbientTrackFile, ActiveLoopingTrack> = new Map();
   private ambientMasterGain: GainNode | null = null;
 
-  constructor(private getAudioContext: () => AudioContext | null) {}
+  constructor(
+    private getAudioContext: () => AudioContext | null,
+    private getDestinationNode?: (ctx: AudioContext) => AudioNode
+  ) {}
 
   public setCustomerCount(count: number) {
     this.activeCustomerCount = Math.max(0, Math.min(3, count));
@@ -90,7 +93,7 @@ export class LayeredAmbientSoundManager {
       }
       if (this.ambientMasterGain) {
         this.ambientMasterGain.gain.cancelScheduledValues(ctx.currentTime);
-        this.ambientMasterGain.gain.setTargetAtTime(0.85, ctx.currentTime, 0.6);
+        this.ambientMasterGain.gain.setTargetAtTime(1.15, ctx.currentTime, 0.6);
       }
     } else if (this.ambientMasterGain) {
       // Fade ambient layer down gently when outside 'playing' state so UI modals remain calm
@@ -218,10 +221,13 @@ export class LayeredAmbientSoundManager {
     if (!this.ambientMasterGain) {
       this.ambientMasterGain = ctx.createGain();
       this.ambientMasterGain.gain.setValueAtTime(
-        this.isPlayingState ? 0.85 : 0.0001,
+        this.isPlayingState ? 1.15 : 0.0001,
         ctx.currentTime
       );
-      this.ambientMasterGain.connect(ctx.destination);
+      const dest = this.getDestinationNode
+        ? this.getDestinationNode(ctx)
+        : ctx.destination;
+      this.ambientMasterGain.connect(dest);
     }
 
     for (const config of AMBIENT_TRACK_CONFIGS) {
@@ -233,11 +239,11 @@ export class LayeredAmbientSoundManager {
         source.buffer = buffer;
         source.loop = true;
 
-        // Soft lowpass filter on each ambient track so it never clashes with the BGM melody
+        // Higher lowpass cutoff so small phone speakers reproduce ambient textures clearly
         const filter = ctx.createBiquadFilter();
         filter.type = 'lowpass';
         filter.frequency.value =
-          config.file === 'crickets-night.mp3' ? 4200 : 620;
+          config.file === 'crickets-night.mp3' ? 4600 : 1250;
 
         const gainNode = ctx.createGain();
         const initialVol = this.isPlayingState ? config.minVolume : 0.0001;
@@ -410,9 +416,9 @@ export class LayeredAmbientSoundManager {
         osc.type = 'sine';
         osc.frequency.setValueAtTime(freq, start);
 
-        gain.gain.setValueAtTime(0.0002, start);
-        gain.gain.linearRampToValueAtTime(0.0075, start + 0.008);
-        gain.gain.exponentialRampToValueAtTime(0.0002, start + 0.3);
+        gain.gain.setValueAtTime(0.0004, start);
+        gain.gain.linearRampToValueAtTime(0.026, start + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0004, start + 0.3);
 
         osc.connect(gain);
         gain.connect(this.ambientMasterGain!);
@@ -429,9 +435,9 @@ export class LayeredAmbientSoundManager {
         osc.type = 'sine';
         osc.frequency.setValueAtTime(freq, start);
 
-        gain.gain.setValueAtTime(0.0002, start);
-        gain.gain.linearRampToValueAtTime(0.007, start + 0.004);
-        gain.gain.exponentialRampToValueAtTime(0.0002, start + 0.09);
+        gain.gain.setValueAtTime(0.0004, start);
+        gain.gain.linearRampToValueAtTime(0.024, start + 0.004);
+        gain.gain.exponentialRampToValueAtTime(0.0004, start + 0.09);
 
         osc.connect(gain);
         gain.connect(this.ambientMasterGain!);
@@ -449,11 +455,15 @@ export class LayeredAmbientSoundManager {
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private unlockedByGesture: boolean = false;
+  private iosBufferUnlocked: boolean = false;
   public muted: boolean = false;
+  public phoneSpeakerBoost: boolean = true;
   private bgmTimer: number | null = null;
   private isBgmPlaying: boolean = false;
   private bgmStep: number = 0;
   private bgmMasterGain: GainNode | null = null;
+  private masterOutputGain: GainNode | null = null;
+  private masterCompressor: DynamicsCompressorNode | null = null;
   public readonly ambientManager: LayeredAmbientSoundManager;
 
   // Rain ambience nodes
@@ -462,9 +472,35 @@ class SoundEngine {
   private isRainPlaying: boolean = false;
 
   constructor() {
-    this.ambientManager = new LayeredAmbientSoundManager(() =>
-      this.ensureContext(false)
+    this.ambientManager = new LayeredAmbientSoundManager(
+      () => this.ensureContext(false),
+      (ctx) => this.getMasterOutputBus(ctx)
     );
+    this.attachMobileAudioUnlockListeners();
+  }
+
+  private attachMobileAudioUnlockListeners() {
+    if (typeof window === 'undefined') return;
+    const unlockHandler = () => {
+      if (this.muted) return;
+      const ctx = this.ensureContext(true);
+      if (ctx && !this.iosBufferUnlocked) {
+        try {
+          const silentBuf = ctx.createBuffer(1, 1, 22050);
+          const src = ctx.createBufferSource();
+          src.buffer = silentBuf;
+          src.connect(ctx.destination);
+          src.start(0);
+          this.iosBufferUnlocked = true;
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('touchstart', unlockHandler, { passive: true });
+    window.addEventListener('touchend', unlockHandler, { passive: true });
+    window.addEventListener('pointerdown', unlockHandler, { passive: true });
+    window.addEventListener('keydown', unlockHandler, { passive: true });
   }
 
   private ensureContext(fromUserGesture = false): AudioContext | null {
@@ -485,17 +521,58 @@ class SoundEngine {
         this.ctx = new AudioCtx();
       }
     }
-    if (this.ctx && this.ctx.state === 'suspended' && fromUserGesture) {
+    if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
   }
 
+  /**
+   * Master output bus with DynamicsCompressorNode + mobile speaker boost
+   * so phone speakers sound loud, warm, and crystal clear without clipping.
+   */
+  public getMasterOutputBus(ctx: AudioContext): AudioNode {
+    if (!this.masterOutputGain) {
+      this.masterOutputGain = ctx.createGain();
+      const targetBoost = this.phoneSpeakerBoost ? 2.15 : 1.25;
+      this.masterOutputGain.gain.setValueAtTime(targetBoost, ctx.currentTime);
+
+      if (typeof ctx.createDynamicsCompressor === 'function') {
+        this.masterCompressor = ctx.createDynamicsCompressor();
+        this.masterCompressor.threshold.setValueAtTime(-18, ctx.currentTime);
+        this.masterCompressor.knee.setValueAtTime(12, ctx.currentTime);
+        this.masterCompressor.ratio.setValueAtTime(4, ctx.currentTime);
+        this.masterCompressor.attack.setValueAtTime(0.003, ctx.currentTime);
+        this.masterCompressor.release.setValueAtTime(0.18, ctx.currentTime);
+
+        this.masterOutputGain.connect(this.masterCompressor);
+        this.masterCompressor.connect(ctx.destination);
+      } else {
+        this.masterOutputGain.connect(ctx.destination);
+      }
+    }
+    return this.masterOutputGain;
+  }
+
+  public setPhoneSpeakerBoost(enabled: boolean) {
+    this.phoneSpeakerBoost = enabled;
+    const ctx = this.ensureContext(false);
+    if (ctx && this.masterOutputGain) {
+      const targetBoost = enabled ? 2.15 : 1.25;
+      this.masterOutputGain.gain.cancelScheduledValues(ctx.currentTime);
+      this.masterOutputGain.gain.setTargetAtTime(
+        targetBoost,
+        ctx.currentTime,
+        0.08
+      );
+    }
+  }
+
   private getBgmMasterBus(ctx: AudioContext): GainNode {
     if (!this.bgmMasterGain) {
       this.bgmMasterGain = ctx.createGain();
-      this.bgmMasterGain.gain.setValueAtTime(1.0, ctx.currentTime);
-      this.bgmMasterGain.connect(ctx.destination);
+      this.bgmMasterGain.gain.setValueAtTime(1.25, ctx.currentTime);
+      this.bgmMasterGain.connect(this.getMasterOutputBus(ctx));
     }
     return this.bgmMasterGain;
   }
@@ -524,8 +601,8 @@ class SoundEngine {
   }
 
   /**
-   * Plays a warm, low-pass filtered Lo-Fi Rhodes Electric Piano chord pad + soft sub-bass
-   * and delicate plucked acoustic/kalimba notes on the dedicated BGM bus.
+   * Plays a warm Lo-Fi Rhodes Electric Piano chord pad + octave harmonic shimmer
+   * so chords cut through clearly even on small mobile phone speakers.
    */
   private playWarmPadNote(
     audioCtx: AudioContext,
@@ -537,6 +614,8 @@ class SoundEngine {
     const bgmBus = this.getBgmMasterBus(audioCtx);
     const osc = audioCtx.createOscillator();
     const subOsc = audioCtx.createOscillator();
+    const upperHarmonic = audioCtx.createOscillator();
+    const upperGain = audioCtx.createGain();
     const filter = audioCtx.createBiquadFilter();
     const gain = audioCtx.createGain();
 
@@ -545,25 +624,34 @@ class SoundEngine {
 
     // Subtle detuned sine companion for warm Rhodes chorus shimmer
     subOsc.type = 'sine';
-    subOsc.frequency.setValueAtTime(freq * 1.002, startTime);
+    subOsc.frequency.setValueAtTime(freq * 1.003, startTime);
+
+    // Octave-up harmonic ensures small phone transducers reproduce lower chords clearly
+    upperHarmonic.type = 'triangle';
+    upperHarmonic.frequency.setValueAtTime(freq * 2, startTime);
+    upperGain.gain.setValueAtTime(0.42, startTime);
 
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(720, startTime);
-    filter.frequency.exponentialRampToValueAtTime(380, startTime + duration);
+    filter.frequency.setValueAtTime(1480, startTime);
+    filter.frequency.exponentialRampToValueAtTime(680, startTime + duration);
 
-    gain.gain.setValueAtTime(0.0003, startTime);
-    gain.gain.linearRampToValueAtTime(peakGain, startTime + 0.14);
-    gain.gain.exponentialRampToValueAtTime(0.0003, startTime + duration);
+    gain.gain.setValueAtTime(0.0005, startTime);
+    gain.gain.linearRampToValueAtTime(peakGain, startTime + 0.12);
+    gain.gain.exponentialRampToValueAtTime(0.0005, startTime + duration);
 
     osc.connect(filter);
     subOsc.connect(filter);
+    upperHarmonic.connect(upperGain);
+    upperGain.connect(filter);
     filter.connect(gain);
     gain.connect(bgmBus);
 
     osc.start(startTime);
     subOsc.start(startTime);
+    upperHarmonic.start(startTime);
     osc.stop(startTime + duration + 0.04);
     subOsc.stop(startTime + duration + 0.04);
+    upperHarmonic.stop(startTime + duration + 0.04);
   }
 
   private playGentlePluckNote(
@@ -577,24 +665,24 @@ class SoundEngine {
     const filter = audioCtx.createBiquadFilter();
     const gain = audioCtx.createGain();
 
-    osc.type = 'sine';
+    osc.type = 'triangle';
     osc.frequency.setValueAtTime(freq, startTime);
 
-    overtone.type = 'triangle';
+    overtone.type = 'sine';
     overtone.frequency.setValueAtTime(freq * 2, startTime);
 
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1550, startTime);
-    filter.frequency.exponentialRampToValueAtTime(560, startTime + 0.85);
+    filter.frequency.setValueAtTime(2200, startTime);
+    filter.frequency.exponentialRampToValueAtTime(780, startTime + 0.85);
 
-    // Soft kalimba / acoustic music-box envelope
-    gain.gain.setValueAtTime(0.0004, startTime);
-    gain.gain.linearRampToValueAtTime(0.021, startTime + 0.022);
-    gain.gain.exponentialRampToValueAtTime(0.0003, startTime + 0.95);
+    // Clear kalimba / acoustic music-box envelope audible on phone speakers
+    gain.gain.setValueAtTime(0.0008, startTime);
+    gain.gain.linearRampToValueAtTime(0.082, startTime + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0005, startTime + 0.95);
 
     const overtoneGain = audioCtx.createGain();
-    overtoneGain.gain.setValueAtTime(0.0045, startTime);
-    overtoneGain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.25);
+    overtoneGain.gain.setValueAtTime(0.024, startTime);
+    overtoneGain.gain.exponentialRampToValueAtTime(0.0002, startTime + 0.28);
 
     osc.connect(filter);
     overtone.connect(overtoneGain);
@@ -605,7 +693,7 @@ class SoundEngine {
     osc.start(startTime);
     overtone.start(startTime);
     osc.stop(startTime + 1.0);
-    overtone.stop(startTime + 0.3);
+    overtone.stop(startTime + 0.32);
   }
 
   /**
@@ -671,7 +759,7 @@ class SoundEngine {
             freq,
             now + idx * 0.035,
             2.65,
-            idx === 0 ? 0.018 : 0.012
+            idx === 0 ? 0.064 : 0.048
           );
         });
       }
@@ -731,15 +819,15 @@ class SoundEngine {
 
       const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
-      filter.frequency.value = 820;
+      filter.frequency.value = 960;
       filter.Q.value = 0.65;
 
       const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.025, ctx.currentTime);
+      gain.gain.setValueAtTime(0.075, ctx.currentTime);
 
       rainNoise.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getMasterOutputBus(ctx));
       rainNoise.start();
 
       this.rainSource = rainNoise;
@@ -754,60 +842,76 @@ class SoundEngine {
     const ctx = this.ensureContext(true);
     if (!ctx) return;
 
+    const dest = this.getMasterOutputBus(ctx);
     const osc = ctx.createOscillator();
+    const overtone = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = 'sine';
-    const baseFreq = 360 * pitchMultiplier;
+    osc.type = 'triangle';
+    overtone.type = 'sine';
+    const baseFreq = 420 * pitchMultiplier;
     osc.frequency.setValueAtTime(baseFreq, ctx.currentTime);
     osc.frequency.exponentialRampToValueAtTime(
-      baseFreq * 1.28,
-      ctx.currentTime + 0.055
+      baseFreq * 1.32,
+      ctx.currentTime + 0.065
     );
+    overtone.frequency.setValueAtTime(baseFreq * 2, ctx.currentTime);
 
-    gain.gain.setValueAtTime(0.11, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.065);
+    gain.gain.setValueAtTime(0.32, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.075);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    overtone.connect(gain);
+    gain.connect(dest);
     osc.start();
-    osc.stop(ctx.currentTime + 0.07);
+    overtone.start();
+    osc.stop(ctx.currentTime + 0.08);
+    overtone.stop(ctx.currentTime + 0.08);
   }
 
   public playPour() {
     const ctx = this.ensureContext(true);
     if (!ctx) return;
 
+    const dest = this.getMasterOutputBus(ctx);
     const osc = ctx.createOscillator();
+    const overtone = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(260, ctx.currentTime);
-    osc.frequency.linearRampToValueAtTime(490, ctx.currentTime + 0.14);
+    osc.type = 'triangle';
+    overtone.type = 'sine';
+    osc.frequency.setValueAtTime(310, ctx.currentTime);
+    osc.frequency.linearRampToValueAtTime(620, ctx.currentTime + 0.16);
+    overtone.frequency.setValueAtTime(620, ctx.currentTime);
+    overtone.frequency.linearRampToValueAtTime(1180, ctx.currentTime + 0.16);
 
-    gain.gain.setValueAtTime(0.13, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.16);
+    gain.gain.setValueAtTime(0.36, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    overtone.connect(gain);
+    gain.connect(dest);
     osc.start();
-    osc.stop(ctx.currentTime + 0.17);
+    overtone.start();
+    osc.stop(ctx.currentTime + 0.19);
+    overtone.stop(ctx.currentTime + 0.19);
   }
 
   public playKettleReady() {
     const ctx = this.ensureContext(false);
     if (!ctx || ctx.state !== 'running') return;
 
+    const dest = this.getMasterOutputBus(ctx);
     const now = ctx.currentTime;
     [659.25, 880].forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sine';
+      osc.type = 'triangle';
       osc.frequency.setValueAtTime(freq, now + idx * 0.085);
-      gain.gain.setValueAtTime(0.075, now + idx * 0.085);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.085 + 0.16);
+      gain.gain.setValueAtTime(0.28, now + idx * 0.085);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.085 + 0.18);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(dest);
       osc.start(now + idx * 0.085);
-      osc.stop(now + idx * 0.085 + 0.17);
+      osc.stop(now + idx * 0.085 + 0.19);
     });
   }
 
@@ -815,37 +919,45 @@ class SoundEngine {
     const ctx = this.ensureContext(false);
     if (!ctx || ctx.state !== 'running') return;
 
+    const dest = this.getMasterOutputBus(ctx);
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(740, now);
-    gain.gain.setValueAtTime(0.05, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    osc.frequency.setValueAtTime(780, now);
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(dest);
     osc.start(now);
-    osc.stop(now + 0.085);
+    osc.stop(now + 0.1);
   }
 
   public playServeSuccess(streakCount = 1) {
     const ctx = this.ensureContext(true);
     if (!ctx) return;
 
+    const dest = this.getMasterOutputBus(ctx);
     const now = ctx.currentTime;
     const pitchBoost = Math.min(1.3, 1 + (streakCount - 1) * 0.05);
     const notes = [523.25 * pitchBoost, 659.25 * pitchBoost, 783.99 * pitchBoost];
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
+      const overtone = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sine';
+      osc.type = 'triangle';
+      overtone.type = 'sine';
       osc.frequency.setValueAtTime(freq, now + idx * 0.06);
-      gain.gain.setValueAtTime(0.15, now + idx * 0.06);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.06 + 0.19);
+      overtone.frequency.setValueAtTime(freq * 2, now + idx * 0.06);
+      gain.gain.setValueAtTime(0.38, now + idx * 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.06 + 0.21);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      overtone.connect(gain);
+      gain.connect(dest);
       osc.start(now + idx * 0.06);
-      osc.stop(now + idx * 0.06 + 0.2);
+      overtone.start(now + idx * 0.06);
+      osc.stop(now + idx * 0.06 + 0.22);
+      overtone.stop(now + idx * 0.06 + 0.22);
     });
   }
 
@@ -853,64 +965,67 @@ class SoundEngine {
     const ctx = this.ensureContext(true);
     if (!ctx) return;
 
+    const dest = this.getMasterOutputBus(ctx);
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const filter = ctx.createBiquadFilter();
     const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(185, now);
-    osc.frequency.linearRampToValueAtTime(130, now + 0.16);
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.linearRampToValueAtTime(145, now + 0.17);
 
     filter.type = 'lowpass';
-    filter.frequency.value = 480;
+    filter.frequency.value = 820;
 
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    gain.gain.setValueAtTime(0.34, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
 
     osc.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(dest);
     osc.start(now);
-    osc.stop(now + 0.19);
+    osc.stop(now + 0.2);
   }
 
   public playTrash() {
     const ctx = this.ensureContext(true);
     if (!ctx) return;
 
+    const dest = this.getMasterOutputBus(ctx);
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(240, now);
-    osc.frequency.exponentialRampToValueAtTime(110, now + 0.12);
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(320, now);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.13);
 
-    gain.gain.setValueAtTime(0.12, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    gain.gain.setValueAtTime(0.32, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(dest);
     osc.start(now);
-    osc.stop(now + 0.14);
+    osc.stop(now + 0.15);
   }
 
   public playDayComplete() {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
+    const dest = this.getMasterOutputBus(ctx);
     const now = ctx.currentTime;
     const notes = [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sine';
+      osc.type = 'triangle';
       osc.frequency.setValueAtTime(freq, now + idx * 0.095);
-      gain.gain.setValueAtTime(0.15, now + idx * 0.095);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.095 + 0.28);
+      gain.gain.setValueAtTime(0.38, now + idx * 0.095);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.095 + 0.3);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(dest);
       osc.start(now + idx * 0.095);
-      osc.stop(now + idx * 0.095 + 0.29);
+      osc.stop(now + idx * 0.095 + 0.31);
     });
   }
 }

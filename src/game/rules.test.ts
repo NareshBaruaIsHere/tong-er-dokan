@@ -12,6 +12,7 @@ import {
   evaluateNewAchievements,
   formatShareScoreCard,
   buildTongGossipTickerItems,
+  evaluateDay1TutorialGuide,
 } from './rules';
 import { getSeasonForDay, seasonalThemeManager } from './pixelRenderer';
 
@@ -194,4 +195,89 @@ test('SeasonalThemeManager cycles between Winter and Summer every 7 days', () =>
     assert.equal(getSeasonForDay(d), 'Summer');
   }
 });
+
+test('evaluateDay1TutorialGuide progresses through kettle, ingredients, serving, and completed steps on Day 1', () => {
+  const customer = generateCustomerOrder(1, 0, () => 0.1);
+  customer.requestedItems = ['lal_cha'];
+  customer.fulfilledItems = [false];
+
+  // Step 1: Kettle (empty tray)
+  const step1 = evaluateDay1TutorialGuide({
+    day: 1,
+    kettle1: { status: 'ready', progress: 1, overboilProgress: 0 },
+    tray: createEmptyTray(),
+    customers: [customer, null, null],
+    customersServed: 0,
+    tutorialDismissed: false,
+  });
+  assert.ok(step1);
+  assert.equal(step1.step, 'kettle');
+  assert.equal(step1.stepNumber, 1);
+  assert.equal(step1.highlightKettle, true);
+
+  // Step 2: Ingredients (tea_base poured, needs sugar for Lal Cha)
+  const step2 = evaluateDay1TutorialGuide({
+    day: 1,
+    kettle1: { status: 'brewing', progress: 0.4, overboilProgress: 0 },
+    tray: { cupIngredients: ['tea_base'], snacks: [] },
+    customers: [customer, null, null],
+    customersServed: 0,
+    tutorialDismissed: false,
+  });
+  assert.ok(step2);
+  assert.equal(step2.step, 'ingredients');
+  assert.equal(step2.stepNumber, 2);
+  assert.deepEqual(step2.highlightedIngredients, ['sugar']);
+
+  // Step 3: Serving (Lal Cha complete on tray)
+  const step3 = evaluateDay1TutorialGuide({
+    day: 1,
+    kettle1: { status: 'brewing', progress: 0.8, overboilProgress: 0 },
+    tray: { cupIngredients: ['tea_base', 'sugar'], snacks: [] },
+    customers: [customer, null, null],
+    customersServed: 0,
+    tutorialDismissed: false,
+  });
+  assert.ok(step3);
+  assert.equal(step3.step, 'serving');
+  assert.equal(step3.stepNumber, 3);
+  assert.equal(step3.highlightedCustomerSlot, 0);
+
+  // Completed step once first customer is served
+  const stepDone = evaluateDay1TutorialGuide({
+    day: 1,
+    kettle1: createIdleKettle(),
+    tray: createEmptyTray(),
+    customers: [null, null, null],
+    customersServed: 1,
+    tutorialDismissed: false,
+  });
+  assert.ok(stepDone);
+  assert.equal(stepDone.step, 'completed');
+
+  // Inactive on Day 2+ or when dismissed
+  assert.equal(
+    evaluateDay1TutorialGuide({
+      day: 2,
+      kettle1: createIdleKettle(),
+      tray: createEmptyTray(),
+      customers: [customer, null, null],
+      customersServed: 0,
+      tutorialDismissed: false,
+    }),
+    null
+  );
+  assert.equal(
+    evaluateDay1TutorialGuide({
+      day: 1,
+      kettle1: createIdleKettle(),
+      tray: createEmptyTray(),
+      customers: [customer, null, null],
+      customersServed: 0,
+      tutorialDismissed: true,
+    }),
+    null
+  );
+});
+
 

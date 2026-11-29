@@ -16,6 +16,7 @@ import {
   createEmptyTray,
   createIdleKettle,
   describeCupContents,
+  evaluateDay1TutorialGuide,
   evaluateNewAchievements,
   evaluateServeAttempt,
   generateCustomerOrder,
@@ -168,6 +169,12 @@ export default function App() {
     useState<boolean>(false);
   const [confirmResetStep, setConfirmResetStep] = useState<boolean>(false);
   const [showIOSInstallHint, setShowIOSInstallHint] = useState<boolean>(false);
+  const [tutorialDismissed, setTutorialDismissed] = useState<boolean>(false);
+  const tutorialDismissedRef = useRef<boolean>(false);
+  const [phoneSpeakerBoost, setPhoneSpeakerBoost] = useState<boolean>(() => {
+    soundEngine.setPhoneSpeakerBoost(true);
+    return true;
+  });
 
   // Mutable simulation refs for the 60fps requestAnimationFrame loop
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -364,7 +371,7 @@ export default function App() {
 
   // Start or restart a 90-second shift for the given day
   const startDayShift = useCallback(
-    (targetDay: number) => {
+    (targetDay: number, fromUserGesture: boolean = true) => {
       const c0 = generateCustomerOrder(targetDay, 0, () => 0.1);
       const c1 = generateCustomerOrder(targetDay, 1, () => 0.45);
 
@@ -426,10 +433,16 @@ export default function App() {
       setShowRecipeModal(false);
       setShowAchievementsModal(false);
       setConfirmResetStep(false);
+      if (targetDay === 1) {
+        tutorialDismissedRef.current = false;
+        setTutorialDismissed(false);
+      }
       setGameState('playing');
 
-      soundEngine.startBgmLoop();
-      soundEngine.setRainAmbience(rainyDay);
+      if (fromUserGesture) {
+        soundEngine.startBgmLoop(true);
+        soundEngine.setRainAmbience(rainyDay);
+      }
       checkAndUnlockAchievements();
 
       if (document.activeElement instanceof HTMLElement) {
@@ -448,7 +461,7 @@ export default function App() {
       simRef.current.customers.every((c) => c === null)
     ) {
       didAutostartRef.current = true;
-      startDayShift(day);
+      startDayShift(day, false);
     }
   }, [gameState, day, startDayShift]);
 
@@ -1019,11 +1032,18 @@ export default function App() {
         // 3. Step Customers & Spawns
         let customersChanged = false;
         const slotCenters = [104, 225, 344];
+        const isTutorialGuidingFirstOrder =
+          sim.day === 1 &&
+          sim.customersServed === 0 &&
+          !tutorialDismissedRef.current;
 
         for (let i = 0; i < 3; i++) {
           const cust = sim.customers[i];
           if (cust) {
-            cust.patience -= dt;
+            // Pause patience drain while the Day 1 tutorial is actively guiding the player's first order
+            if (!isTutorialGuidingFirstOrder) {
+              cust.patience -= dt;
+            }
             if (cust.patience <= 0) {
               sim.customers[i] = null;
               sim.missedOrders += 1;
@@ -1268,6 +1288,18 @@ export default function App() {
     });
   };
 
+  const togglePhoneSpeakerBoost = () => {
+    const next = !phoneSpeakerBoost;
+    setPhoneSpeakerBoost(next);
+    soundEngine.setPhoneSpeakerBoost(next);
+    soundEngine.playTap(next ? 1.2 : 0.95);
+  };
+
+  const dismissTutorial = useCallback(() => {
+    tutorialDismissedRef.current = true;
+    setTutorialDismissed(true);
+  }, []);
+
   const handleResetProgress = () => {
     try {
       localStorage.removeItem(STORAGE_KEY);
@@ -1347,17 +1379,49 @@ export default function App() {
 
   const activeSeasonTheme = seasonalThemeManager.getTheme(day, seasonOverride);
 
+  // Evaluate active Day 1 Tutorial step (Kettle -> Ingredients -> Serving -> Completed)
+  const tutorialGuide =
+    gameState === 'playing'
+      ? evaluateDay1TutorialGuide({
+          day,
+          kettle1,
+          tray,
+          customers,
+          customersServed,
+          tutorialDismissed,
+        })
+      : null;
+
+  // Auto-hide the 'TUTORIAL COMPLETE!' celebration banner after 3.5 seconds
+  useEffect(() => {
+    if (tutorialGuide?.step === 'completed') {
+      const timer = window.setTimeout(() => {
+        dismissTutorial();
+      }, 3500);
+      return () => clearTimeout(timer);
+    }
+  }, [tutorialGuide?.step, dismissTutorial]);
+
   return (
     <div className="relative w-full h-[100dvh] bg-[#070a10] flex items-center justify-center overflow-hidden select-none">
       {/* Desktop Ambient Night Street Side Framing */}
-      <div
-        className="hidden md:flex fixed left-6 top-6 flex-col gap-1 text-amber-200/50 pointer-events-none"
-        aria-hidden="true"
-      >
-        <span className="font-pixel-title text-xs text-amber-400/80">
+      <div className="hidden md:flex fixed left-6 top-6 flex-col gap-1.5 text-amber-200/60 z-20">
+        <span className="font-pixel-title text-xs text-amber-400/90">
           টং-এর দোকান
         </span>
         <span className="text-[11px]">Roadside Tea Stall Simulator</span>
+        <a
+          href="https://github.com/NareshBaruaIsHere"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-0.5 inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#1b1109] hover:bg-[#2a190d] border border-amber-500/70 hover:border-amber-300 text-[10px] text-amber-200 hover:text-amber-100 transition-colors cursor-pointer"
+        >
+          <span className="text-amber-400">★</span>
+          <span>Follow:</span>
+          <span className="text-teal-300 font-mono-num underline">
+            github.com/NareshBaruaIsHere
+          </span>
+        </a>
       </div>
 
       {/* 9:16 Vertical Game Stage Container */}
@@ -1365,23 +1429,23 @@ export default function App() {
         className="relative w-full h-full max-w-[450px] max-h-[840px] md:h-[min(100dvh,820px)] md:aspect-[9/16] bg-[#121826] md:border-4 md:border-[#3b2313] shadow-2xl flex flex-col overflow-hidden"
         data-testid="game-stage"
       >
-        {/* 1. COMPACT TOP HUD BAR (~8% Height: Day, Taka, Served Count, Streak, Timer, Badges/Help/Mute/Pause) */}
-        <div className="shrink-0 h-[52px] bg-[#1a0f08] border-b-2 border-[#5c3419] px-2.5 flex items-center justify-between gap-1.5 z-20">
+        {/* 1. COMPACT TOP HUD BAR: Uniform 30px height items, fits even 350px-360px phone screens without hiding Pause */}
+        <div className="shrink-0 h-[48px] bg-[#1a0f08] border-b-2 border-[#5c3419] px-1.5 flex items-center justify-between gap-1 z-20">
           {/* Left: Day, Season Toggle, Load-Shedding Toggle, Taka & Served */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 min-w-0">
             <div
-              className="bg-[#341c0e] border border-amber-600/80 px-2 py-1 flex items-center gap-1"
+              className="h-[30px] bg-[#341c0e] border border-amber-600/80 px-1.5 flex items-center justify-center gap-1 shrink-0"
               title={`Current Shift: Day ${day} (${activeSeasonTheme.season} Cycle Day ${activeSeasonTheme.dayInCycle}/7)`}
             >
               <span
-                className="font-mono-num text-[11px] font-bold text-amber-200 whitespace-nowrap"
+                className="font-mono-num text-[10px] font-bold text-amber-200 whitespace-nowrap leading-none"
                 data-testid="hud-day"
               >
                 DAY {day}
               </span>
               {isRainy && (
                 <span
-                  className="text-[10px] text-sky-300 font-bold"
+                  className="text-[10px] text-sky-300 font-bold leading-none"
                   title="Monsoon Rain (+৳2 Bonus Tips)"
                 >
                   🌧
@@ -1398,14 +1462,16 @@ export default function App() {
                 toggleSeasonTheme();
                 e.currentTarget.blur();
               }}
-              className={`pixel-btn px-2 py-1 border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+              className={`pixel-btn w-[28px] h-[30px] border text-[11px] font-bold flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
                 activeSeasonTheme.season === 'Summer'
                   ? 'bg-amber-500/25 border-amber-400 text-amber-300'
                   : 'bg-sky-950/80 hover:bg-sky-900 border-sky-400/80 text-sky-200'
               }`}
               title={`Active Season: ${activeSeasonTheme.season} (${activeSeasonTheme.bengaliName} · 7-Day Cycle) — Click to Toggle Winter/Summer`}
             >
-              <span>{activeSeasonTheme.season === 'Summer' ? '☀' : '❄'}</span>
+              <span className="leading-none">
+                {activeSeasonTheme.season === 'Summer' ? '☀' : '❄'}
+              </span>
             </button>
 
             <button
@@ -1417,7 +1483,7 @@ export default function App() {
                 toggleLoadShedding();
                 e.currentTarget.blur();
               }}
-              className={`pixel-btn px-2 py-1 border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+              className={`pixel-btn w-[28px] h-[30px] border text-[11px] font-bold flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
                 isLoadShedding
                   ? 'bg-amber-500/25 border-amber-400 text-amber-300'
                   : 'bg-[#26170c] hover:bg-[#382212] border-amber-700/70 text-amber-200/70'
@@ -1428,21 +1494,24 @@ export default function App() {
                   : 'Click to Toggle Load-Shedding (Hurricane Lantern View)'
               }
             >
-              <span>⚡</span>
+              <span className="leading-none">⚡</span>
             </button>
 
-            <div className="bg-[#111c2d] border border-emerald-600/80 px-2 py-1 flex items-center gap-1.5">
+            <div className="h-[30px] bg-[#111c2d] border border-emerald-600/80 px-1.5 flex items-center justify-center gap-1 shrink-0">
               <span
-                className="font-mono-num text-xs font-bold text-emerald-400"
+                className="font-mono-num text-[11px] font-bold text-emerald-400 leading-none"
                 data-testid="hud-taka"
               >
                 ৳{dayTaka}
               </span>
-              <span className="text-[10px] text-slate-400" aria-hidden="true">
+              <span
+                className="text-[10px] text-slate-400 leading-none"
+                aria-hidden="true"
+              >
                 ·
               </span>
               <span
-                className="font-mono-num text-[11px] font-bold text-amber-200"
+                className="font-mono-num text-[10px] font-bold text-amber-200 leading-none"
                 data-testid="hud-served"
                 title="Customers Served"
               >
@@ -1453,14 +1522,14 @@ export default function App() {
 
           {/* Center: 90s Shift Countdown Timer */}
           <div
-            className={`px-2.5 py-1 border ${
+            className={`h-[30px] px-2 border flex items-center justify-center shrink-0 ${
               timeLeft <= 15
                 ? 'bg-rose-950/90 border-rose-500 text-rose-300'
                 : 'bg-[#111c2d] border-amber-500/70 text-amber-200'
             }`}
           >
             <span
-              className="font-mono-num text-xs font-bold"
+              className="font-mono-num text-[11px] font-bold leading-none"
               data-testid="hud-timer"
             >
               {timeLeft}s
@@ -1468,7 +1537,7 @@ export default function App() {
           </div>
 
           {/* Right: Achievements / Help / Sound / Pause Icon Buttons */}
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               tabIndex={-1}
@@ -1477,10 +1546,10 @@ export default function App() {
                 setShowAchievementsModal((v) => !v);
                 e.currentTarget.blur();
               }}
-              className="pixel-btn w-8 h-8 bg-[#2a170c] hover:bg-[#3d2212] text-amber-300 text-xs font-bold border border-amber-500/80 flex items-center justify-center cursor-pointer"
+              className="pixel-btn w-[28px] h-[30px] bg-[#2a170c] hover:bg-[#3d2212] text-amber-300 text-[11px] font-bold border border-amber-500/80 flex items-center justify-center shrink-0 cursor-pointer"
               title="Dokan Achievements"
             >
-              ★
+              <span className="leading-none">★</span>
             </button>
 
             <button
@@ -1492,10 +1561,10 @@ export default function App() {
                 setShowRecipeModal((v) => !v);
                 e.currentTarget.blur();
               }}
-              className="pixel-btn w-8 h-8 bg-[#27324a] hover:bg-[#364463] text-amber-200 text-xs font-bold border border-slate-500 flex items-center justify-center cursor-pointer"
+              className="pixel-btn w-[28px] h-[30px] bg-[#27324a] hover:bg-[#364463] text-amber-200 text-[11px] font-bold border border-slate-500 flex items-center justify-center shrink-0 cursor-pointer"
               title="Help & Settings"
             >
-              ?
+              <span className="leading-none">?</span>
             </button>
 
             <button
@@ -1506,25 +1575,26 @@ export default function App() {
                 toggleMute();
                 e.currentTarget.blur();
               }}
-              className="pixel-btn w-8 h-8 bg-[#27324a] hover:bg-[#364463] text-amber-200 text-xs font-bold border border-slate-500 flex items-center justify-center cursor-pointer"
+              className="pixel-btn w-[28px] h-[30px] bg-[#27324a] hover:bg-[#364463] text-amber-200 text-[11px] font-bold border border-slate-500 flex items-center justify-center shrink-0 cursor-pointer"
               title={muted ? 'Unmute' : 'Mute'}
             >
-              {muted ? '🔇' : '🔊'}
+              <span className="leading-none">{muted ? '🔇' : '🔊'}</span>
             </button>
 
             <button
               type="button"
               tabIndex={-1}
+              data-testid="hud-pause-btn"
               aria-label="Pause Game"
               onClick={(e) => {
                 if (gameState === 'playing') setGameState('paused');
                 else if (gameState === 'paused') setGameState('playing');
                 e.currentTarget.blur();
               }}
-              className="pixel-btn w-8 h-8 bg-[#27324a] hover:bg-[#364463] text-amber-200 text-xs font-bold border border-slate-500 flex items-center justify-center cursor-pointer"
+              className="pixel-btn w-[28px] h-[30px] bg-[#27324a] hover:bg-[#364463] text-amber-200 text-[11px] font-bold border border-slate-500 flex items-center justify-center shrink-0 cursor-pointer"
               title="Pause (P)"
             >
-              II
+              <span className="leading-none">II</span>
             </button>
           </div>
         </div>
@@ -1554,12 +1624,101 @@ export default function App() {
 
         {/* 2. MIDDLE CANVAS (~52% Height): Rich Pixel-Art Bangladeshi Tea Stall + Compact Customer Serve Tags */}
         <div className="relative w-full h-[52%] shrink-0 bg-[#070b14] border-b-2 border-[#78350f] overflow-hidden flex flex-col">
-          {comboCount >= 2 && (
+          {comboCount >= 2 && !tutorialGuide && (
             <div
               className="absolute top-1.5 left-2 z-10 pointer-events-none bg-amber-500 text-slate-950 px-2 py-0.5 text-[10px] font-bold font-mono-num border-2 border-amber-200 shadow-md"
               data-testid="hud-streak"
             >
               {comboCount >= 3 ? `🔥 ${comboCount}x FIRE!` : '⚡ 2x STREAK!'}
+            </div>
+          )}
+
+          {/* DAY 1 INTERACTIVE TUTORIAL OVERLAY BANNER */}
+          {tutorialGuide && (
+            <div
+              className="absolute top-1.5 inset-x-2 z-20 pointer-events-none"
+              data-testid="day1-tutorial-overlay"
+              data-tutorial-step={tutorialGuide.step}
+            >
+              <div
+                className={`pixel-panel px-2.5 py-1.5 border-2 shadow-xl ${
+                  tutorialGuide.step === 'completed'
+                    ? 'bg-emerald-950/95 border-emerald-400 text-emerald-100'
+                    : 'bg-[#160d07]/95 border-amber-400 text-amber-50'
+                }`}
+              >
+                {/* Top Row: 3-Step Visual Progress Pills + Skip/Dismiss Button */}
+                <div className="flex items-center justify-between gap-1.5 mb-1">
+                  <div className="flex items-center gap-1 text-[9px] font-mono-num font-bold">
+                    <span
+                      className={`h-[20px] px-1.5 border inline-flex items-center justify-center leading-none ${
+                        tutorialGuide.step === 'kettle'
+                          ? 'bg-amber-400 text-slate-950 border-amber-100'
+                          : 'bg-emerald-900/80 text-emerald-300 border-emerald-500/70'
+                      }`}
+                    >
+                      {tutorialGuide.stepNumber > 1 ||
+                      tutorialGuide.step === 'completed'
+                        ? '✓ 1.KETTLE'
+                        : '1.KETTLE'}
+                    </span>
+                    <span className="text-amber-500 leading-none">→</span>
+                    <span
+                      className={`h-[20px] px-1.5 border inline-flex items-center justify-center leading-none ${
+                        tutorialGuide.step === 'ingredients'
+                          ? 'bg-amber-400 text-slate-950 border-amber-100'
+                          : tutorialGuide.stepNumber > 2 ||
+                              tutorialGuide.step === 'completed'
+                            ? 'bg-emerald-900/80 text-emerald-300 border-emerald-500/70'
+                            : 'bg-[#26170c] text-amber-200/50 border-amber-800/60'
+                      }`}
+                    >
+                      {tutorialGuide.stepNumber > 2 ||
+                      tutorialGuide.step === 'completed'
+                        ? '✓ 2.MIX'
+                        : '2.MIX'}
+                    </span>
+                    <span className="text-amber-500 leading-none">→</span>
+                    <span
+                      className={`h-[20px] px-1.5 border inline-flex items-center justify-center leading-none ${
+                        tutorialGuide.step === 'serving'
+                          ? 'bg-amber-400 text-slate-950 border-amber-100'
+                          : tutorialGuide.step === 'completed'
+                            ? 'bg-emerald-900/80 text-emerald-300 border-emerald-500/70'
+                            : 'bg-[#26170c] text-amber-200/50 border-amber-800/60'
+                      }`}
+                    >
+                      {tutorialGuide.step === 'completed'
+                        ? '✓ 3.SERVE'
+                        : '3.SERVE'}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="tutorial-dismiss-btn"
+                    onClick={() => dismissTutorial()}
+                    className="pointer-events-auto pixel-btn h-[20px] px-2 bg-[#2a170c] hover:bg-rose-950 border border-amber-500/80 text-[9px] font-bold text-amber-200 inline-flex items-center justify-center leading-none cursor-pointer"
+                  >
+                    {tutorialGuide.step === 'completed' ? 'GOT IT ✓' : 'SKIP ✕'}
+                  </button>
+                </div>
+
+                {/* Title & Bangla Subtitle on a single aligned row */}
+                <div className="flex items-center justify-between gap-2 whitespace-nowrap overflow-hidden">
+                  <span className="text-[10px] font-bold text-amber-300 uppercase tracking-tight truncate">
+                    ★ {tutorialGuide.title}
+                  </span>
+                  <span className="text-[10px] text-teal-300 font-bold shrink-0">
+                    {tutorialGuide.bengaliTitle}
+                  </span>
+                </div>
+
+                {/* Clear Actionable Instruction */}
+                <p className="text-[10px] text-amber-100 leading-snug mt-0.5">
+                  {tutorialGuide.instruction}
+                </p>
+              </div>
             </div>
           )}
 
@@ -1573,17 +1732,19 @@ export default function App() {
           />
 
           {/* Compact Customer Serve Tags anchored cleanly along the bottom counter apron of the canvas */}
-          <div className="absolute inset-x-2 bottom-2 z-10 grid grid-cols-3 gap-2 pointer-events-none">
+          <div className="absolute inset-x-2 bottom-2 z-10 grid grid-cols-3 gap-2 items-center pointer-events-none">
             {[0, 1, 2].map((slotIdx) => {
               const cust = customers[slotIdx];
               const canServeThisCustomer =
                 cust !== null && evaluateServeAttempt(tray, cust).success;
+              const isTutorialTargetSlot =
+                tutorialGuide?.highlightedCustomerSlot === slotIdx;
 
               if (!cust) {
                 return (
                   <div
                     key={slotIdx}
-                    className="h-[38px] bg-[#160d08]/75 border border-[#452310] flex items-center justify-center text-[10px] text-amber-200/40 uppercase"
+                    className="h-[38px] bg-[#160d08]/75 border-2 border-[#452310] flex items-center justify-center text-[10px] text-amber-200/40 uppercase"
                   >
                     Slot {slotIdx + 1}
                   </div>
@@ -1602,12 +1763,21 @@ export default function App() {
                   onPointerLeave={() => {
                     simRef.current.selectedSlotHover = null;
                   }}
-                  className={`pointer-events-auto pixel-btn h-[40px] px-2 border-2 flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`relative pointer-events-auto pixel-btn h-[38px] px-2 border-2 flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                     canServeThisCustomer
                       ? 'bg-emerald-500 hover:bg-emerald-400 border-emerald-200 text-slate-950 font-bold'
                       : 'bg-[#2a1509]/95 hover:bg-[#3d1f0e] border-amber-500/80 text-amber-100'
+                  } ${
+                    isTutorialTargetSlot
+                      ? 'ring-2 ring-amber-300 shadow-[0_0_16px_rgba(250,204,21,0.9)] animate-pulse'
+                      : ''
                   }`}
                 >
+                  {isTutorialTargetSlot && (
+                    <span className="absolute -top-4 left-1/2 -translate-x-1/2 bg-amber-400 text-slate-950 px-1.5 py-0.5 text-[8px] font-bold font-mono-num border border-slate-950 whitespace-nowrap leading-none shadow">
+                      TAP TO SERVE ↓
+                    </span>
+                  )}
                   <div className="flex items-center gap-1 shrink-0">
                     {cust.requestedItems.map((itemId, idx) => (
                       <span
@@ -1618,7 +1788,7 @@ export default function App() {
                       </span>
                     ))}
                   </div>
-                  <span className="text-[10px] font-bold uppercase tracking-tight">
+                  <span className="text-[10px] font-bold uppercase tracking-tight leading-none">
                     {canServeThisCustomer ? 'SERVE ★' : cust.name.split(' ')[0]}
                   </span>
                 </button>
@@ -1636,7 +1806,7 @@ export default function App() {
               type="button"
               aria-label={`Tea Kettle 1 (${kettle1.status})`}
               onClick={() => handleKettleTap(1)}
-              className={`pixel-btn ${
+              className={`relative pixel-btn ${
                 hasSecondBurner ? 'col-span-4' : 'col-span-5'
               } min-h-[64px] px-3 py-2 border-2 flex flex-col justify-between cursor-pointer ${
                 kettle1.status === 'ready'
@@ -1648,8 +1818,17 @@ export default function App() {
                     : kettle1.status === 'burned'
                       ? 'bg-rose-950 border-rose-500 text-rose-200'
                       : 'bg-[#3b2313] hover:bg-[#4f2f1a] border-amber-500 text-amber-100'
+              } ${
+                tutorialGuide?.highlightKettle
+                  ? 'ring-2 ring-amber-300 shadow-[0_0_16px_rgba(250,204,21,0.85)]'
+                  : ''
               }`}
             >
+              {tutorialGuide?.highlightKettle && (
+                <span className="absolute -top-2.5 right-1.5 bg-amber-400 text-slate-950 px-1.5 py-0.2 text-[8px] font-bold font-mono-num border border-slate-950 shadow animate-bounce">
+                  STEP 1: TAP ★
+                </span>
+              )}
               <div className="flex items-center gap-2 w-full">
                 <PixelKettleIcon status={kettle1.status} size={24} />
                 <div className="text-left leading-tight">
@@ -1744,13 +1923,13 @@ export default function App() {
               }`}
             >
               <div className="flex flex-col justify-between min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 whitespace-nowrap">
+                <div className="flex items-center gap-1 whitespace-nowrap overflow-hidden">
                   <span className="text-[10px] font-bold uppercase text-amber-400 tracking-wider">
                     TRAY
                   </span>
                   {readyItemsOnTray.length > 0 && (
                     <span className="text-[10px] font-bold text-emerald-400">
-                      · TAP CUSTOMER
+                      · READY ★
                     </span>
                   )}
                 </div>
@@ -1807,6 +1986,10 @@ export default function App() {
                   hasAnyItemOnTray
                     ? 'bg-rose-800 hover:bg-rose-700 border-rose-300 text-rose-100 cursor-pointer'
                     : 'bg-[#17120e] border-slate-800 text-slate-600 cursor-default'
+                } ${
+                  tutorialGuide?.highlightClearTray
+                    ? 'ring-2 ring-amber-300 shadow-[0_0_14px_rgba(250,204,21,0.9)] animate-pulse'
+                    : ''
                 }`}
                 title="Clear Tray (Backspace)"
               >
@@ -1827,8 +2010,17 @@ export default function App() {
               type="button"
               aria-label="Add Sugar (Chini)"
               onClick={() => handleAddIngredient('sugar')}
-              className="pixel-btn min-h-[58px] bg-[#2d3a4f] hover:bg-[#3b4c66] border-2 border-amber-300/80 text-white px-2.5 py-2 flex flex-col items-center justify-center cursor-pointer"
+              className={`relative pixel-btn min-h-[58px] bg-[#2d3a4f] hover:bg-[#3b4c66] border-2 border-amber-300/80 text-white px-2.5 py-2 flex flex-col items-center justify-center cursor-pointer ${
+                tutorialGuide?.highlightedIngredients.includes('sugar')
+                  ? 'ring-2 ring-amber-300 shadow-[0_0_16px_rgba(250,204,21,0.85)]'
+                  : ''
+              }`}
             >
+              {tutorialGuide?.highlightedIngredients.includes('sugar') && (
+                <span className="absolute -top-2.5 right-1 bg-amber-400 text-slate-950 px-1.5 py-0.2 text-[8px] font-bold font-mono-num border border-slate-950 shadow animate-bounce">
+                  STEP 2: TAP ★
+                </span>
+              )}
               <div className="flex items-center gap-1.5">
                 <span
                   className="inline-block w-3 h-3 bg-white border border-slate-400 shrink-0"
@@ -1846,8 +2038,17 @@ export default function App() {
               type="button"
               aria-label="Add Milk (Dudh)"
               onClick={() => handleAddIngredient('milk')}
-              className="pixel-btn min-h-[58px] bg-[#1b3656] hover:bg-[#23456e] border-2 border-sky-300 text-white px-2.5 py-2 flex flex-col items-center justify-center cursor-pointer"
+              className={`relative pixel-btn min-h-[58px] bg-[#1b3656] hover:bg-[#23456e] border-2 border-sky-300 text-white px-2.5 py-2 flex flex-col items-center justify-center cursor-pointer ${
+                tutorialGuide?.highlightedIngredients.includes('milk')
+                  ? 'ring-2 ring-amber-300 shadow-[0_0_16px_rgba(250,204,21,0.85)]'
+                  : ''
+              }`}
             >
+              {tutorialGuide?.highlightedIngredients.includes('milk') && (
+                <span className="absolute -top-2.5 right-1 bg-amber-400 text-slate-950 px-1.5 py-0.2 text-[8px] font-bold font-mono-num border border-slate-950 shadow animate-bounce">
+                  STEP 2: TAP ★
+                </span>
+              )}
               <div className="flex items-center gap-1.5">
                 <span
                   className="inline-block w-3 h-3 bg-amber-100 border border-sky-400 shrink-0"
@@ -1865,8 +2066,17 @@ export default function App() {
               type="button"
               aria-label="Add Lemon (Lebu)"
               onClick={() => handleAddIngredient('lemon')}
-              className="pixel-btn min-h-[58px] bg-[#1d3b22] hover:bg-[#274f2e] border-2 border-lime-400 text-white px-2.5 py-2 flex flex-col items-center justify-center cursor-pointer"
+              className={`relative pixel-btn min-h-[58px] bg-[#1d3b22] hover:bg-[#274f2e] border-2 border-lime-400 text-white px-2.5 py-2 flex flex-col items-center justify-center cursor-pointer ${
+                tutorialGuide?.highlightedIngredients.includes('lemon')
+                  ? 'ring-2 ring-amber-300 shadow-[0_0_16px_rgba(250,204,21,0.85)]'
+                  : ''
+              }`}
             >
+              {tutorialGuide?.highlightedIngredients.includes('lemon') && (
+                <span className="absolute -top-2.5 right-1 bg-amber-400 text-slate-950 px-1.5 py-0.2 text-[8px] font-bold font-mono-num border border-slate-950 shadow animate-bounce">
+                  STEP 2: TAP ★
+                </span>
+              )}
               <div className="flex items-center gap-1.5">
                 <span
                   className="inline-block w-3 h-3 bg-lime-400 border border-lime-200 shrink-0"
@@ -1906,8 +2116,17 @@ export default function App() {
               type="button"
               aria-label="Add Biscuit (৳10)"
               onClick={() => handleAddSnack('biscuit')}
-              className="pixel-btn min-h-[58px] bg-[#52280b] hover:bg-[#69330e] border-2 border-amber-400 text-amber-100 px-3 py-2 flex items-center justify-center gap-2.5 cursor-pointer"
+              className={`relative pixel-btn min-h-[58px] bg-[#52280b] hover:bg-[#69330e] border-2 border-amber-400 text-amber-100 px-3 py-2 flex items-center justify-center gap-2.5 cursor-pointer ${
+                tutorialGuide?.highlightedSnacks.includes('biscuit')
+                  ? 'ring-2 ring-amber-300 shadow-[0_0_16px_rgba(250,204,21,0.85)]'
+                  : ''
+              }`}
             >
+              {tutorialGuide?.highlightedSnacks.includes('biscuit') && (
+                <span className="absolute -top-2.5 right-1 bg-amber-400 text-slate-950 px-1.5 py-0.2 text-[8px] font-bold font-mono-num border border-slate-950 shadow animate-bounce">
+                  STEP 2: TAP ★
+                </span>
+              )}
               <PixelItemIcon itemId="biscuit" size={22} />
               <div className="text-left leading-tight">
                 <div className="text-xs font-bold">BISCUIT</div>
@@ -1922,8 +2141,17 @@ export default function App() {
               type="button"
               aria-label="Add Shingara (৳15)"
               onClick={() => handleAddSnack('shingara')}
-              className="pixel-btn min-h-[58px] bg-[#63300e] hover:bg-[#7a3c12] border-2 border-amber-400 text-amber-100 px-3 py-2 flex items-center justify-center gap-2.5 cursor-pointer"
+              className={`relative pixel-btn min-h-[58px] bg-[#63300e] hover:bg-[#7a3c12] border-2 border-amber-400 text-amber-100 px-3 py-2 flex items-center justify-center gap-2.5 cursor-pointer ${
+                tutorialGuide?.highlightedSnacks.includes('shingara')
+                  ? 'ring-2 ring-amber-300 shadow-[0_0_16px_rgba(250,204,21,0.85)]'
+                  : ''
+              }`}
             >
+              {tutorialGuide?.highlightedSnacks.includes('shingara') && (
+                <span className="absolute -top-2.5 right-1 bg-amber-400 text-slate-950 px-1.5 py-0.2 text-[8px] font-bold font-mono-num border border-slate-950 shadow animate-bounce">
+                  STEP 2: TAP ★
+                </span>
+              )}
               <PixelItemIcon itemId="shingara" size={22} />
               <div className="text-left leading-tight">
                 <div className="text-xs font-bold">SHINGARA</div>
@@ -2123,6 +2351,41 @@ export default function App() {
                 </button>
               </div>
 
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800">
+                <span className="text-xs text-slate-200">
+                  Phone Speaker Loudness Boost
+                </span>
+                <button
+                  type="button"
+                  data-testid="phone-boost-toggle"
+                  onClick={() => togglePhoneSpeakerBoost()}
+                  className={`pixel-btn px-3 py-1.5 border text-xs font-bold cursor-pointer ${
+                    phoneSpeakerBoost
+                      ? 'bg-emerald-900/80 hover:bg-emerald-800 border-emerald-400 text-emerald-200'
+                      : 'bg-[#27324a] hover:bg-[#364463] border-slate-500 text-slate-300'
+                  }`}
+                >
+                  {phoneSpeakerBoost ? '🔊 LOUD BOOST ON' : '🔈 STANDARD'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800">
+                <span className="text-xs text-slate-200">
+                  Day 1 Step-by-Step Tutorial
+                </span>
+                <button
+                  type="button"
+                  data-testid="replay-tutorial-btn"
+                  onClick={() => {
+                    setShowRecipeModal(false);
+                    startDayShift(1);
+                  }}
+                  className="pixel-btn px-3 py-1.5 bg-[#2a170c] hover:bg-[#3d2212] border border-amber-400/80 text-amber-200 text-xs font-bold cursor-pointer"
+                >
+                  REPLAY TUTORIAL
+                </button>
+              </div>
+
               {!isInstalled && (isInstallable || isIOS) && (
                 <div className="pt-1 border-t border-slate-800">
                   {isInstallable ? (
@@ -2194,6 +2457,22 @@ export default function App() {
                     </div>
                   </div>
                 )}
+              </div>
+
+              {/* GitHub Follow Row */}
+              <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
+                <div className="text-[11px] text-slate-300">
+                  Follow on GitHub
+                </div>
+                <a
+                  href="https://github.com/NareshBaruaIsHere"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="modal-creator-credit-link"
+                  className="pixel-btn px-2.5 py-1 bg-[#2a170c] hover:bg-[#3d2212] border border-amber-400/80 text-teal-300 hover:text-teal-200 text-[11px] font-mono-num font-bold cursor-pointer"
+                >
+                  github.com/NareshBaruaIsHere ↗
+                </a>
               </div>
             </div>
 

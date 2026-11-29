@@ -850,3 +850,223 @@ export function buildTongGossipTickerItems(context: {
   return headlines;
 }
 
+export type TutorialStepId = 'kettle' | 'ingredients' | 'serving' | 'completed';
+
+export interface TutorialStepGuide {
+  step: TutorialStepId;
+  stepNumber: 1 | 2 | 3;
+  title: string;
+  bengaliTitle: string;
+  instruction: string;
+  bengaliHint: string;
+  highlightKettle: boolean;
+  highlightedIngredients: IngredientId[];
+  highlightedSnacks: SnackId[];
+  highlightedCustomerSlot: number | null;
+  highlightClearTray: boolean;
+}
+
+/**
+ * Pure state machine that evaluates the active Day 1 Tutorial step (Kettle -> Ingredients -> Serving -> Completed)
+ * based on the current kettle, tray, and customer state.
+ */
+export function evaluateDay1TutorialGuide(params: {
+  day: number;
+  kettle1: KettleState;
+  tray: ServingTrayState;
+  customers: (CustomerSlot | null)[];
+  customersServed: number;
+  tutorialDismissed: boolean;
+}): TutorialStepGuide | null {
+  const {
+    day,
+    kettle1,
+    tray,
+    customers,
+    customersServed,
+    tutorialDismissed,
+  } = params;
+
+  if (day !== 1 || tutorialDismissed) {
+    return null;
+  }
+
+  if (customersServed >= 1) {
+    return {
+      step: 'completed',
+      stepNumber: 3,
+      title: 'TUTORIAL COMPLETE!',
+      bengaliTitle: 'সাবাস! আপনি এখন পাকা চা-ওয়ালা!',
+      instruction:
+        'Great job! Keep brewing cha & serving snacks before customer patience runs out.',
+      bengaliHint: 'এভাবেই অর্ডার দেখে গরম চা ও নাশতা পরিবেশন করে যান!',
+      highlightKettle: false,
+      highlightedIngredients: [],
+      highlightedSnacks: [],
+      highlightedCustomerSlot: null,
+      highlightClearTray: false,
+    };
+  }
+
+  // 1. Check if the tray already has a finished item that can be served to a waiting customer
+  for (let i = 0; i < customers.length; i++) {
+    const cust = customers[i];
+    if (cust && evaluateServeAttempt(tray, cust).success) {
+      return {
+        step: 'serving',
+        stepNumber: 3,
+        title: 'STEP 3/3: SERVE ORDER',
+        bengaliTitle: '৩য় ধাপ: চা পরিবেশন',
+        instruction: `Order ready! Tap the green SERVE ★ button on Slot ${i + 1} (or press SPACE) to serve & earn Taka!`,
+        bengaliHint: 'অর্ডার প্রস্তুত! সবুজ SERVE ★ বাটনে ট্যাপ করে চা দিন!',
+        highlightKettle: false,
+        highlightedIngredients: [],
+        highlightedSnacks: [],
+        highlightedCustomerSlot: i,
+        highlightClearTray: false,
+      };
+    }
+  }
+
+  // 2. Check if the player accidentally created a spoiled mix in the cup
+  const cupStatus = describeCupContents(tray.cupIngredients);
+  if (cupStatus.isRuined) {
+    return {
+      step: 'ingredients',
+      stepNumber: 2,
+      title: 'STEP 2/3: CLEAR CUP',
+      bengaliTitle: 'কাপ পরিষ্কার করুন',
+      instruction:
+        'Milk and Lemon curdled the tea! Tap CLEAR TRAY to pour a fresh cup.',
+      bengaliHint: 'CLEAR TRAY বাটনে ট্যাপ করে আবার নতুন করে চা বানান।',
+      highlightKettle: false,
+      highlightedIngredients: [],
+      highlightedSnacks: [],
+      highlightedCustomerSlot: null,
+      highlightClearTray: true,
+    };
+  }
+
+  // Find the first waiting customer and their first unfulfilled requested item
+  const firstCustomer = customers.find((c): c is CustomerSlot => c !== null) || null;
+  const targetItemId: MenuItemId =
+    firstCustomer?.requestedItems.find(
+      (_, idx) => !firstCustomer.fulfilledItems[idx]
+    ) || 'lal_cha';
+  const targetItemDef = MENU_ITEMS[targetItemId];
+
+  // 3. If the target order is a tea and the cup doesn't have brewed tea ('tea_base') yet -> STEP 1: KETTLE
+  if (targetItemDef.isTea && !tray.cupIngredients.includes('tea_base')) {
+    const kettleInstruction =
+      kettle1.status === 'ready'
+        ? 'Kettle is hot & ready! Tap KETTLE [1] below to pour brewed tea into your cup.'
+        : kettle1.status === 'brewing'
+          ? 'Kettle is boiling! Wait a moment until it turns green, then tap KETTLE [1] to pour.'
+          : kettle1.status === 'burned'
+            ? 'Kettle overboiled! Tap KETTLE [1] to clean it, then tap again to brew.'
+            : 'Tap KETTLE [1] below to boil fresh tea on the stove!';
+
+    return {
+      step: 'kettle',
+      stepNumber: 1,
+      title: 'STEP 1/3: TEA KETTLE',
+      bengaliTitle: '১ম ধাপ: কেটলি থেকে চা',
+      instruction: kettleInstruction,
+      bengaliHint: 'নিচের KETTLE [1] বাটনে ট্যাপ করে কাপে গরম লিকার চা ঢালুন!',
+      highlightKettle: true,
+      highlightedIngredients: [],
+      highlightedSnacks: [],
+      highlightedCustomerSlot: null,
+      highlightClearTray: false,
+    };
+  }
+
+  // 4. STEP 2: INGREDIENTS (or SNACK) to finish the customer's requested item
+  if (targetItemDef.isTea) {
+    // Determine which ingredients are still needed in the cup
+    const remainingNeeded: IngredientId[] = [];
+    const currentCounts: Record<string, number> = {};
+    for (const ing of tray.cupIngredients) {
+      currentCounts[ing] = (currentCounts[ing] || 0) + 1;
+    }
+
+    const reqCounts: Record<string, number> = {};
+    for (const reqIng of targetItemDef.requiredIngredients) {
+      if (reqIng === 'tea_base') continue;
+      reqCounts[reqIng] = (reqCounts[reqIng] || 0) + 1;
+    }
+
+    for (const [ingKey, neededCount] of Object.entries(reqCounts)) {
+      const haveCount = currentCounts[ingKey] || 0;
+      if (haveCount < neededCount) {
+        remainingNeeded.push(ingKey as IngredientId);
+      }
+    }
+
+    // Check if the player added an ingredient that doesn't belong in this customer's tea
+    const hasWrongIngredient = tray.cupIngredients.some(
+      (ing) =>
+        ing !== 'tea_base' && !targetItemDef.requiredIngredients.includes(ing)
+    );
+
+    if (hasWrongIngredient) {
+      return {
+        step: 'ingredients',
+        stepNumber: 2,
+        title: 'STEP 2/3: RESET CUP',
+        bengaliTitle: 'অর্ডার অনুযায়ী চা বানান',
+        instruction: `Customer wants ${targetItemDef.name}! Tap CLEAR TRAY to reset the cup, or finish this tea for another customer.`,
+        bengaliHint: `কাস্টমার চেয়েছেন ${targetItemDef.bengaliName}! CLEAR TRAY চেপে নতুন কাপ নিন।`,
+        highlightKettle: false,
+        highlightedIngredients: [],
+        highlightedSnacks: [],
+        highlightedCustomerSlot: null,
+        highlightClearTray: true,
+      };
+    }
+
+    const ingLabels: Record<IngredientId, string> = {
+      tea_base: 'KETTLE [1]',
+      sugar: 'SUGAR [2]',
+      milk: 'MILK [3]',
+      lemon: 'LEMON [4]',
+      malai: 'MALAI [8]',
+    };
+
+    const nextButtonsText = remainingNeeded
+      .map((id) => ingLabels[id])
+      .join(' + ');
+
+    return {
+      step: 'ingredients',
+      stepNumber: 2,
+      title: 'STEP 2/3: MIX TEA',
+      bengaliTitle: '২য় ধাপ: উপকরণ মেশান',
+      instruction: `Customer wants ${targetItemDef.name} (${targetItemDef.bengaliName})! Tap ${nextButtonsText || 'SUGAR [2]'} to mix the cup.`,
+      bengaliHint: `${targetItemDef.bengaliName} বানাতে হাইলাইট করা বাটনে ট্যাপ করুন!`,
+      highlightKettle: false,
+      highlightedIngredients: remainingNeeded,
+      highlightedSnacks: [],
+      highlightedCustomerSlot: null,
+      highlightClearTray: false,
+    };
+  }
+
+  // If the customer's first unfulfilled item is a direct-tap snack (Biscuit / Shingara)
+  const snackId: SnackId = targetItemDef.snackId || 'biscuit';
+  return {
+    step: 'ingredients',
+    stepNumber: 2,
+    title: 'STEP 2/3: ADD SNACK',
+    bengaliTitle: '২য় ধাপ: ট্রেতে নাশতা নিন',
+    instruction: `Customer wants ${targetItemDef.name} (${targetItemDef.bengaliName})! Tap the glowing ${targetItemDef.name.toUpperCase()} button below.`,
+    bengaliHint: `নিচের হাইলাইট করা ${targetItemDef.bengaliName} বাটনে ট্যাপ করুন!`,
+    highlightKettle: false,
+    highlightedIngredients: [],
+    highlightedSnacks: [snackId],
+    highlightedCustomerSlot: null,
+    highlightClearTray: false,
+  };
+}
+
+

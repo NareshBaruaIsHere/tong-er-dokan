@@ -96,9 +96,9 @@ export const TitleScreenOverlay: React.FC<TitleScreenOverlayProps> = ({
 
       {/* Center 3-Line Visual Recipe Guide */}
       <div className="my-auto pixel-panel bg-[#131b2e]/95 border-2 border-teal-500/70 p-3">
-        <div className="flex items-center justify-between border-b border-slate-700 pb-1.5 mb-2">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-700 pb-1.5 mb-2 whitespace-nowrap">
           <h2 className="text-xs font-bold tracking-wider text-teal-300 uppercase">
-            CHA &amp; SNACK RECIPE GUIDE
+            RECIPE GUIDE · রেসিপি
           </h2>
           <span className="text-[10px] text-amber-300 font-mono-num">
             TAP CUSTOMER TO SERVE
@@ -107,53 +107,63 @@ export const TitleScreenOverlay: React.FC<TitleScreenOverlayProps> = ({
 
         <div className="space-y-1.5 text-xs">
           {/* Line 1: Lal Cha */}
-          <div className="flex items-center justify-between bg-[#1e293b] px-2.5 py-1.5 border border-slate-700">
-            <div className="flex items-center gap-2">
-              <PixelItemIcon itemId="lal_cha" size={18} />
-              <span className="font-bold text-amber-300">Lal Cha</span>
+          <div className="flex items-center justify-between gap-2 bg-[#1e293b] px-2.5 py-1.5 border border-slate-700">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <PixelItemIcon itemId="lal_cha" size={16} />
+              <span className="font-bold text-amber-300 text-[11px] whitespace-nowrap">
+                Lal Cha
+              </span>
             </div>
-            <span className="text-[11px] text-slate-200">
-              Brewed Tea + Sugar
+            <span className="text-[10px] text-slate-200 text-right whitespace-nowrap ml-auto">
+              Tea + Sugar
             </span>
-            <span className="font-mono-num font-bold text-emerald-400">৳10</span>
+            <span className="font-mono-num font-bold text-emerald-400 text-right w-8 shrink-0">
+              ৳10
+            </span>
           </div>
 
           {/* Line 2: Dudh Cha */}
-          <div className="flex items-center justify-between bg-[#1e293b] px-2.5 py-1.5 border border-slate-700">
-            <div className="flex items-center gap-2">
-              <PixelItemIcon itemId="dudh_cha" size={18} />
-              <span className="font-bold text-amber-200">Dudh Cha</span>
+          <div className="flex items-center justify-between gap-2 bg-[#1e293b] px-2.5 py-1.5 border border-slate-700">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <PixelItemIcon itemId="dudh_cha" size={16} />
+              <span className="font-bold text-amber-200 text-[11px] whitespace-nowrap">
+                Dudh Cha
+              </span>
             </div>
-            <span className="text-[11px] text-slate-200">
+            <span className="text-[10px] text-slate-200 text-right whitespace-nowrap ml-auto">
               Tea + Milk + Sugar
             </span>
-            <span className="font-mono-num font-bold text-emerald-400">৳15</span>
+            <span className="font-mono-num font-bold text-emerald-400 text-right w-8 shrink-0">
+              ৳15
+            </span>
           </div>
 
           {/* Line 3: Lebu Cha */}
-          <div className="flex items-center justify-between bg-[#1e293b] px-2.5 py-1.5 border border-slate-700">
-            <div className="flex items-center gap-2">
-              <PixelItemIcon itemId="lebu_cha" size={18} />
-              <span className="font-bold text-lime-300">Lebu Cha</span>
+          <div className="flex items-center justify-between gap-2 bg-[#1e293b] px-2.5 py-1.5 border border-slate-700">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <PixelItemIcon itemId="lebu_cha" size={16} />
+              <span className="font-bold text-lime-300 text-[11px] whitespace-nowrap">
+                Lebu Cha
+              </span>
             </div>
-            <span className="text-[11px] text-slate-200">
+            <span className="text-[10px] text-slate-200 text-right whitespace-nowrap ml-auto">
               Tea + Lemon + Sugar
             </span>
-            <span className="font-mono-num font-bold text-emerald-400">৳15</span>
+            <span className="font-mono-num font-bold text-emerald-400 text-right w-8 shrink-0">
+              ৳15
+            </span>
           </div>
 
           {/* Bonus Line: Direct Tap Snacks */}
-          <div className="flex items-center justify-between bg-[#0f172a] px-2.5 py-1.5 border border-slate-800 text-[11px] text-amber-200/90">
+          <div className="flex items-center justify-between gap-1.5 bg-[#0f172a] px-2.5 py-1.5 border border-slate-800 text-[10px] text-amber-200/90 whitespace-nowrap">
             <div className="flex items-center gap-1.5">
-              <PixelItemIcon itemId="biscuit" size={16} />
-              <span>Biscuit (৳10)</span>
+              <PixelItemIcon itemId="biscuit" size={14} />
+              <span>Biscuit ৳10</span>
+              <span className="text-slate-500" aria-hidden="true">·</span>
+              <PixelItemIcon itemId="shingara" size={14} />
+              <span>Shingara ৳15</span>
             </div>
-            <span aria-hidden="true">·</span>
-            <div className="flex items-center gap-1.5">
-              <PixelItemIcon itemId="shingara" size={16} />
-              <span>Shingara (৳15)</span>
-            </div>
-            <span className="text-teal-300">Direct Tap</span>
+            <span className="text-teal-300 font-bold">Direct Tap</span>
           </div>
         </div>
       </div>
@@ -190,6 +200,23 @@ export const TitleScreenOverlay: React.FC<TitleScreenOverlayProps> = ({
         <p className="text-center text-[10px] text-slate-400 tracking-tight">
           Tap Ingredients or Keys 1-6 · Tap Customer or Space Serve · Backspace Clear
         </p>
+
+        {/* Follow on GitHub Banner */}
+        <div className="pt-0.5 flex items-center justify-center">
+          <a
+            href="https://github.com/NareshBaruaIsHere"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="creator-credit-link"
+            className="pixel-btn px-3 py-1.5 bg-[#1b1109] hover:bg-[#2a190d] border border-amber-500/70 hover:border-amber-300 text-[10px] text-amber-200 hover:text-amber-100 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <span className="text-amber-400 font-bold">★</span>
+            <span>Follow:</span>
+            <span className="text-teal-300 font-mono-num font-bold underline decoration-teal-500/60">
+              github.com/NareshBaruaIsHere
+            </span>
+          </a>
+        </div>
       </div>
     </div>
   );

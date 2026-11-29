@@ -288,14 +288,31 @@ export const DailyHisabModal: React.FC<DailyHisabModalProps> = ({
       </div>
 
       {/* Next Day CTA Button */}
-      <button
-        type="button"
-        data-start="true"
-        onClick={() => onNextDay()}
-        className="pixel-btn w-full min-h-[52px] bg-emerald-500 hover:bg-emerald-400 active:bg-emerald-600 text-slate-950 font-pixel-title text-xs border-2 border-emerald-200 flex items-center justify-center gap-2 cursor-pointer"
-      >
-        <span>NEXT DAY (DAY {day + 1}) →</span>
-      </button>
+      <div className="space-y-1.5">
+        <button
+          type="button"
+          data-start="true"
+          onClick={() => onNextDay()}
+          className="pixel-btn w-full min-h-[50px] bg-emerald-500 hover:bg-emerald-400 active:bg-emerald-600 text-slate-950 font-pixel-title text-xs border-2 border-emerald-200 flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <span>NEXT DAY (DAY {day + 1}) →</span>
+        </button>
+
+        <div className="flex items-center justify-center">
+          <a
+            href="https://github.com/NareshBaruaIsHere"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[10px] text-amber-200/80 hover:text-amber-200 flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <span className="text-amber-400">★</span>
+            <span>Follow:</span>
+            <span className="text-teal-300 underline font-mono-num">
+              github.com/NareshBaruaIsHere
+            </span>
+          </a>
+        </div>
+      </div>
     </div>
   );
 };
